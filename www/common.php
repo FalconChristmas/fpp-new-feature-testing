@@ -1451,8 +1451,21 @@ function PrintSettingCheckbox($title, $setting, $restart, $reboot, $checkedValue
         $settingsName = "pluginSettings";
     }
 
-    if ($callbackName != "" && ($callbackName[strlen($callbackName) - 1] != ")")) {
-        $callbackName = $callbackName . "('$setting');";
+    if ($callbackName != "") {
+        if ($callbackName[strlen($callbackName) - 1] != ")") {
+            // A bare function name -- call it with the setting name.
+            $callbackName = $callbackName . "('$setting');";
+        } else {
+            // Already a call expression, e.g. 'ShowTetherRestartBanner()'. It is
+            // pasted into statement position and something may follow it on the
+            // same line (the Update<setting>Children(0) call emitted below for a
+            // setting that has children), so it has to be terminated here. Without
+            // this the two run together as "foo() bar();", which is a syntax error
+            // that kills the whole inline <script> -- so the setting's onChange
+            // handler and its children show/hide function are both never defined,
+            // and the control silently stops saving.
+            $callbackName = $callbackName . ";";
+        }
     }
 
     $changedFunction = preg_replace('/\./', '', $setting . "Changed");
@@ -1554,8 +1567,21 @@ function PrintSettingSelectInternal($title, $setting, $restart, $reboot, $defaul
         $settingsName = "pluginSettings";
     }
 
-    if ($callbackName != "" && ($callbackName[strlen($callbackName) - 1] != ")")) {
-        $callbackName = $callbackName . "('$setting');";
+    if ($callbackName != "") {
+        if ($callbackName[strlen($callbackName) - 1] != ")") {
+            // A bare function name -- call it with the setting name.
+            $callbackName = $callbackName . "('$setting');";
+        } else {
+            // Already a call expression, e.g. 'ShowTetherRestartBanner()'. It is
+            // pasted into statement position and something may follow it on the
+            // same line (the Update<setting>Children(0) call emitted below for a
+            // setting that has children), so it has to be terminated here. Without
+            // this the two run together as "foo() bar();", which is a syntax error
+            // that kills the whole inline <script> -- so the setting's onChange
+            // handler and its children show/hide function are both never defined,
+            // and the control silently stops saving.
+            $callbackName = $callbackName . ";";
+        }
     }
 
     if ($changedFunction == "") {
@@ -1767,8 +1793,21 @@ function PrintSettingTextSaved($setting, $restart = 1, $reboot = 0, $maxlength =
         $settingsName = "pluginSettings";
     }
 
-    if ($callbackName != "" && ($callbackName[strlen($callbackName) - 1] != ")")) {
-        $callbackName = $callbackName . "('$setting');";
+    if ($callbackName != "") {
+        if ($callbackName[strlen($callbackName) - 1] != ")") {
+            // A bare function name -- call it with the setting name.
+            $callbackName = $callbackName . "('$setting');";
+        } else {
+            // Already a call expression, e.g. 'ShowTetherRestartBanner()'. It is
+            // pasted into statement position and something may follow it on the
+            // same line (the Update<setting>Children(0) call emitted below for a
+            // setting that has children), so it has to be terminated here. Without
+            // this the two run together as "foo() bar();", which is a syntax error
+            // that kills the whole inline <script> -- so the setting's onChange
+            // handler and its children show/hide function are both never defined,
+            // and the control silently stops saving.
+            $callbackName = $callbackName . ";";
+        }
     }
 
     if ($changedFunction == "") {
@@ -1934,8 +1973,21 @@ function PrintSettingSave($title, $setting, $restart = 1, $reboot = 0, $pluginNa
         $settingsName = "pluginSettings";
     }
 
-    if ($callbackName != "" && ($callbackName[strlen($callbackName) - 1] != ")")) {
-        $callbackName = $callbackName . "('$setting');";
+    if ($callbackName != "") {
+        if ($callbackName[strlen($callbackName) - 1] != ")") {
+            // A bare function name -- call it with the setting name.
+            $callbackName = $callbackName . "('$setting');";
+        } else {
+            // Already a call expression, e.g. 'ShowTetherRestartBanner()'. It is
+            // pasted into statement position and something may follow it on the
+            // same line (the Update<setting>Children(0) call emitted below for a
+            // setting that has children), so it has to be terminated here. Without
+            // this the two run together as "foo() bar();", which is a syntax error
+            // that kills the whole inline <script> -- so the setting's onChange
+            // handler and its children show/hide function are both never defined,
+            // and the control silently stops saving.
+            $callbackName = $callbackName . ";";
+        }
     }
 
     $saveFunction = preg_replace('/\./', '', $setting . "Changed");
