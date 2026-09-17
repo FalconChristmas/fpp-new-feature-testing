@@ -332,7 +332,9 @@
 				"EnableTethering",
 				"TetherInterface",
 				"TetherSSID",
-				"TetherPSK"
+				"TetherPSK",
+				"TetherCaptivePortal",
+				"TetherCaptivePortalURL"
 			]
 		},
 		"time": {
@@ -3059,6 +3061,33 @@
 			"exposedAsJSToPages": [
 				"all"
 			]
+		},
+		"TetherCaptivePortal": {
+			"name": "TetherCaptivePortal",
+			"description": "Captive Portal",
+			"tip": "When the WiFi hotspot is running, send devices that join it straight to a landing page. FPP answers every DNS lookup on the hotspot with its own address, redirects http://192.168.8.1/ to the portal, and puts the page's URL in the DHCP lease. Over the hotspot the FPP admin UI then lives at http://192.168.8.1/index.php rather than the bare address; every other path, and the LAN side, are unaffected. Apply with Restart Network.",
+			"gatherStats": true,
+			"default": 0,
+			"type": "select",
+			"options": {
+				"Disabled": 0,
+				"Enabled": 1
+			},
+			"children": {
+				"1": [
+					"TetherCaptivePortalURL"
+				]
+			}
+		},
+		"TetherCaptivePortalURL": {
+			"name": "TetherCaptivePortalURL",
+			"pii": true,
+			"description": "Captive Portal URL",
+			"tip": "Page joining devices are sent to. Leave blank for FPP's own status page. A path such as /audience is served by FPP itself, which is how you point at a plugin's landing page. A full http:// URL is accepted too, but the hotspot has no route to the internet, so an off-device address only works if this FPP is forwarding traffic.",
+			"type": "text",
+			"size": 64,
+			"maxlength": 256,
+			"default": ""
 		},
 		"TetherInterface": {
 			"name": "TetherInterface",

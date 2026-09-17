@@ -28,9 +28,28 @@
 
 <p><b>Update DNS</b> — Writes the DNS/hostname settings. A <b>Restart DNS</b> button then appears to restart the DNS resolver without a full reboot.</p>
 
+<h4>Tethering</h4>
+
+<p>Tethering turns this FPP into its own WiFi network, so you can reach it in the field with no router present. The WiFi adapter is used for the hotspot and is no longer available for normal network operations, and FPP answers on <code>192.168.8.1</code>.</p>
+
+<p><b>Tethering Mode</b> — <b>If no connection</b> only brings the hotspot up when FPP boots without finding a usable network, which is the safe default. <b>Enabled</b> always runs the hotspot. <b>Disabled</b> never does.</p>
+
+<p><b>Tethering Interface</b> — Which WiFi adapter to use for the hotspot. Only needed on a board with more than one.</p>
+
+<p><b>Tethering SSID</b> / <b>Tethering Pre Shared Key (PSK)</b> — The network name and passphrase devices join with. Defaults are <code>FPP</code> and <code>Christmas</code>.</p>
+
+<p><b>Captive Portal</b> — When <b>Enabled</b>, a device that joins the hotspot is sent straight to a page instead of having to be told an address. Only devices connected to the hotspot are affected — anything on your wired or WiFi LAN reaches FPP exactly as before.</p>
+
+<p>Three things change for hotspot clients: every DNS lookup is answered with FPP’s own address, <code>http://192.168.8.1/</code> redirects to the portal page, and the portal URL is included in the DHCP lease. Between them these are what make a phone offer its “Sign in to network” page.</p>
+
+<div class="callout callout-warning"><b>NOTE:</b> Because the bare address now redirects, reach the FPP admin UI over the hotspot at <code>http://192.168.8.1/index.php</code> (or by hostname) instead of <code>http://192.168.8.1</code>. Every other page is unchanged.</div>
+
+<p><b>Captive Portal URL</b> — The page joining devices land on. Leave it blank for FPP’s own status page. A path such as <code>/audience</code> is served by FPP itself, which is how you point at a plugin’s landing page rather than the admin UI. A full <code>http://…</code> address is accepted as well, but the hotspot has no route to the internet, so an off-device page only loads if this FPP is forwarding traffic.</p>
+
+<div class="callout callout-warning"><b>NOTE:</b> Captive Portal changes take effect on <b>Restart Network</b> (or a reboot). If you have set a UI password under Settings, the portal page asks for it like any other FPP page — set the portal URL to a page you are happy for guests to reach, or leave the password off while the hotspot is in use.</div>
+
 <h4>Extra topics shown on this page</h4>
 <ul>
-    <li><b>Tethering / Access Point</b> (when supported) — Turns this FPP into its own WiFi network for field configuration. It creates an SSID/passphrase and assigns addresses to clients; the tethered interface should not also have a separate Gateway beyond the tether subnet.</li>
     <li><b>Advanced Interface knobs</b> — Routing metrics, IP forwarding/NAT, and DHCP server settings appear under Advanced when the UI level permits. Leave them at defaults unless your network design requires them; they control packet forwarding between interfaces and whether this FPP hands out addresses to other devices.</li>
 </ul>
 

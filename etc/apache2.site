@@ -22,6 +22,15 @@ ServerTokens Prod
 
 	DocumentRoot /opt/fpp/www
 
+	# Captive portal for the WiFi tethering AP. fppinit writes this file only
+	# while Network -> Tethering -> Captive Portal is enabled and the hotspot is
+	# what the current network configuration brings up; it is deleted otherwise,
+	# so on every other box this include is a no-op. It carries its own
+	# RewriteEngine On (nothing else rewrites at vhost level) and is scoped by
+	# SERVER_ADDR to the hotspot address, so LAN clients of this same vhost are
+	# never redirected.
+	IncludeOptional /home/fpp/media/config/captive-portal.conf
+
 	<Directory />
 		Options FollowSymLinks
 		AllowOverride None

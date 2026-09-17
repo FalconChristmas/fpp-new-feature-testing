@@ -142,6 +142,297 @@ static std::string CreateHostAPDConfig(const std::string& interface) {
 
     return content;
 }
+// The address the tethering AP always comes up on.  Named rather than spelled
+// out because the captive portal has to agree with it in three unrelated
+// places -- dnsmasq's synthetic answer, the DHCP capport option and the Apache
+// redirect -- and a literal in each was three chances to drift apart.
+static const std::string TETHER_IP = "192.168.8.1";
+
+static bool TetherCaptivePortalEnabled() {
+    return getRawSettingInt("TetherCaptivePortal", 0) == 1;
+}
+
+// Resolve TetherCaptivePortalURL into the absolute URL to redirect joining
+// clients to.  Blank means FPP's own status page; a bare path ("/audience", the
+// landing page of a plugin) is served off the AP address; anything carrying a
+// scheme is taken exactly as given.
+static std::string GetTetherCaptivePortalURL() {
+    std::string url;
+    getRawSetting("TetherCaptivePortalURL", url);
+    TrimWhiteSpace(url);
+    // A setting the UI has been cleared to is stored as a literal pair of
+    // quotes, and getRawSetting hands those back as-is: dequote() only strips
+    // them when there is something between them (length > 2). Without this the
+    // "leave it blank for the status page" default lands on a portal URL of
+    // http://192.168.8.1/"" instead. Same guard the BACKUPSSID check below uses.
+    if (url == "\"\"" || url == "''") {
+        url.clear();
+    }
+    // This string is written verbatim into an Apache config line and a
+    // systemd-networkd option, where a space would shift the [R=302,L,QSD]
+    // flags onto the wrong token and a control character would corrupt the
+    // file. A URL cannot legally contain either, so drop them rather than
+    // trying to guess what was meant. (A newline cannot reach here in the
+    // first place -- getRawSetting stops at the end of the line -- but the
+    // same loop covers it for free.)
+    std::string cleaned;
+    for (unsigned char c : url) {
+        if (c > ' ' && c != 0x7f) {
+            cleaned += c;
+        }
+    }
+    url = cleaned;
+    if (url.empty()) {
+        return "http://" + TETHER_IP + "/index.php";
+    }
+    if (contains(url, "://")) {
+        return url;
+    }
+    if (url[0] != '/') {
+        url = "/" + url;
+    }
+    return "http://" + TETHER_IP + url;
+}
+
+// Host part of a URL, or "" if there isn't one.  Only used to keep the Apache
+// redirect below from pointing at itself, so it deliberately does no more
+// parsing than that.
+static std::string URLHost(const std::string& url) {
+    std::size_t sep = url.find("://");
+    if (sep == std::string::npos) {
+        return "";
+    }
+    std::string host = url.substr(sep + 3);
+    host = host.substr(0, host.find_first_of("/?#"));
+    // Strip any userinfo and port; what is left is the bare host.
+    std::size_t at = host.find('@');
+    if (at != std::string::npos) {
+        host = host.substr(at + 1);
+    }
+    host = host.substr(0, host.find(':'));
+    return host;
+}
+
+// Path component of the portal URL ("/audience"), used to keep the bare-root
+// redirect below from pointing at itself.
+static std::string URLPath(const std::string& url) {
+    std::size_t sep = url.find("://");
+    std::string rest = (sep == std::string::npos) ? url : url.substr(sep + 3);
+    if (sep != std::string::npos) {
+        std::size_t slash = rest.find('/');
+        rest = (slash == std::string::npos) ? "/" : rest.substr(slash);
+    }
+    return rest.substr(0, rest.find_first_of("?#"));
+}
+
+static std::string RegexEscapeHost(const std::string& host) {
+    std::string out;
+    for (char c : host) {
+        if (c == '.' || c == '-' || c == '+' || c == '*' || c == '?' || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '^' || c == '$' || c == '|' || c == '\\') {
+            out += '\\';
+        }
+        out += c;
+    }
+    return out;
+}
+
+// Captive portal for the tethering AP.  Returns true if the Apache include it
+// owns changed, so the caller can fold that into its existing reload.
+//
+// Three mechanisms have to line up before a phone pops its sign-in sheet, and
+// only the third is the modern one:
+//
+//  - DNS.  A dnsmasq instance of our own answers every name asked on the AP
+//    with FPP's address, so the OS connectivity probes (captive.apple.com,
+//    connectivitycheck.gstatic.com, www.msftconnecttest.com) reach our Apache
+//    instead of failing to resolve -- a client that cannot resolve at all just
+//    reports "no internet" and never looks for a portal.  It runs off its own
+//    --conf-file rather than /etc/dnsmasq.conf on purpose: the packaged
+//    dnsmasq.service is disabled on FPP and /etc/dnsmasq.d/usb.conf would start
+//    handing out DHCP leases on usb0/usb1 if it ever came up, which is not
+//    something turning on a captive portal should quietly do.  It serves no
+//    DHCP itself either -- systemd-networkd's DHCPServer owns leases here.
+//
+//  - HTTP.  An Apache include redirects any request that arrived on the AP
+//    address while naming somebody else in its Host header.  A 302 is what
+//    every probe reads as "you are behind a portal".  Requests that do name
+//    FPP are left alone, so the normal UI still works over the hotspot.
+//
+//  - RFC 8910.  DHCP option 114 carries the portal URL in the lease itself
+//    (AppendTetherDHCPServerSection / the DHCPSERVER block in setupNetwork).
+//    iOS 14+ and Android 11+ use it and skip the probe entirely; everything
+//    older ignores it, which is what the two above are still there for.
+static bool ConfigureTetherCaptivePortal(const std::string& interface, bool enabled) {
+    const std::string apacheConf = FPP_MEDIA_DIR + "/config/captive-portal.conf";
+    static const std::string dnsConf = "/etc/fpp-captive-dns.conf";
+
+    if (!enabled || interface.empty()) {
+        bool changed = false;
+        if (FileExists(apacheConf)) {
+            unlink(apacheConf.c_str());
+            changed = true;
+        }
+        // The unit is ConditionPathExists= on this file, so removing it is what
+        // actually keeps a stale enable from doing anything; the disable below
+        // is the tidy-up.  Backgrounded because this also runs during boot,
+        // where a systemctl call against a still-saturated manager blocks for
+        // several seconds and there is nothing here worth waiting on.
+        if (FileExists(dnsConf)) {
+            unlink(dnsConf.c_str());
+            execbg("/usr/bin/systemctl disable --now fpp-captive-dns.service > /dev/null 2>&1 &");
+        }
+        return changed;
+    }
+
+    const std::string url = GetTetherCaptivePortalURL();
+
+    std::string dns = "# Generated by FPP - do not edit.\n"
+                      "# Network -> Tethering -> Captive Portal owns this file; it is removed\n"
+                      "# when that setting is turned off.  Started by fpp-captive-dns.service.\n"
+                      "port=53\n"
+                      "# bind-interfaces plus an explicit listen-address, so that starting\n"
+                      "# before systemd-networkd has assigned the AP address is a loud failure\n"
+                      "# (\"Cannot assign requested address\", exit 2) that the unit's\n"
+                      "# Restart=on-failure retries until the address is there.\n"
+                      "#\n"
+                      "# bind-dynamic looks like the right answer here and is not: it starts\n"
+                      "# successfully whatever is up at the time, and when the IPv4 address\n"
+                      "# appears a moment later it does NOT pick it up -- measured, the process\n"
+                      "# ends up bound to the interface's IPv6 link-local only, answering\n"
+                      "# nothing a client asks on 192.168.8.1. That is silent, and it happens on\n"
+                      "# every boot, because fppinit is ordered before systemd-networkd and\n"
+                      "# starts this service itself.\n"
+                      "bind-interfaces\n"
+                      "listen-address=";
+    dns.append(TETHER_IP).append("\ninterface=");
+    dns.append(interface).append("\n"
+                                 "# Nothing on loopback: the box's own resolution still goes through\n"
+                                 "# /etc/resolv.conf, and answering 192.168.8.1 for every name locally\n"
+                                 "# would break updates, NTP and the stats upload.\n"
+                                 "except-interface=lo\n"
+                                 "no-resolv\n"
+                                 "no-hosts\n"
+                                 "# Every name asked on the hotspot is FPP.\n"
+                                 "address=/#/")
+        .append(TETHER_IP)
+        .append("\n"
+                "# No dhcp-range: systemd-networkd's [DHCPServer] hands out the leases.\n"
+                "no-dhcp-interface=")
+        .append(interface)
+        .append("\n"
+                "cache-size=0\n");
+
+    std::string hostName;
+    getRawSetting("HostName", hostName);
+    TrimWhiteSpace(hostName);
+    if (hostName.empty()) {
+        hostName = "fpp";
+    }
+
+    // Hosts that must NOT be redirected. FPP's own names are the portal target
+    // and the admin UI; the portal URL's own host is in here as a loop guard --
+    // an off-device URL would otherwise be resolved to us by the wildcard above
+    // and bounced back to itself forever.  Failing as a plain 404 is the better
+    // end for a URL the hotspot cannot reach.
+    std::string hosts = RegexEscapeHost(TETHER_IP);
+    hosts.append("|").append(RegexEscapeHost(hostName));
+    hosts.append("|").append(RegexEscapeHost(hostName)).append("\\.local");
+    hosts.append("|localhost");
+    std::string portalHost = URLHost(url);
+    if (!portalHost.empty() && portalHost != TETHER_IP && portalHost != hostName) {
+        hosts.append("|").append(RegexEscapeHost(portalHost));
+    }
+
+    std::string apache = "# Generated by FPP - do not edit.\n"
+                         "# Captive portal for the WiFi tethering AP.  Rewritten by fppinit each\n"
+                         "# time the network configuration is applied, and removed entirely when\n"
+                         "# Network -> Tethering -> Captive Portal is turned off.\n"
+                         "RewriteEngine On\n\n"
+                         "# Scoped to the address the request actually arrived on, because the\n"
+                         "# vhost this is included into answers on every interface: a client on the\n"
+                         "# wired LAN, or anything reaching FPP by another name, must never be\n"
+                         "# redirected to a hotspot-only URL.\n"
+                         "RewriteCond %{SERVER_ADDR} =";
+    apache.append(TETHER_IP).append("\n"
+                                    "# A request that names FPP is the portal page itself, or someone using\n"
+                                    "# the UI over the hotspot deliberately.  Everything else is an OS\n"
+                                    "# connectivity probe, or a stray http:// lookup the wildcard DNS sent\n"
+                                    "# here, and gets the portal.\n"
+                                    "RewriteCond %{HTTP_HOST} !^(")
+        .append(hosts);
+    apache.append(")(:[0-9]+)?$ ");
+    // ...plus the gateway's own document root, which is a special case worth the
+    // exception. Measured against Android 16: after the DHCP ACK it makes
+    // exactly one HTTP request on the hotspot -- "GET / HTTP/1.1" with
+    // "Host: 192.168.8.1", the gateway root, by IP. It never sends the classic
+    // /generate_204 probe (it resolves the name, then only ever tries port 443,
+    // which answers RST), so a rule keyed on a foreign Host header never fires
+    // for it. Excluding our own address from the redirect -- which is right for
+    // every other path, so the admin UI stays reachable over the hotspot --
+    // therefore sent that one request to the password-protected document root,
+    // where it got a 401. An auth challenge is the one answer that is neither
+    // "you have internet" nor "you are behind a portal", so the phone settled on
+    // "connected, no internet" and never offered to sign in.
+    //
+    // Redirecting just "/" is what a commercial AP does and costs only the bare
+    // address as a way into the UI: http://192.168.8.1/index.php, the hostname,
+    // and every other path still go straight through.
+    //
+    // The flags have to be ONE bracket group: Apache accepts a stray second
+    // group ("[NC] [OR]") with "Syntax OK" and then silently never matches the
+    // condition, which takes the whole captive portal down without a word in
+    // the error log.
+    const std::string portalPath = URLPath(url);
+    if (portalPath != "/") {
+        apache.append("[NC,OR]\n"
+                      "RewriteCond %{REQUEST_URI} ^/$");
+    } else {
+        apache.append("[NC]");
+    }
+    apache.append("\n"
+                  "# QSD so the probe's own query string is not glued onto the portal URL.\n"
+                  "RewriteRule ^ ")
+        .append(url)
+        .append(" [R=302,L,QSD]\n");
+
+    bool changed = !FileExists(apacheConf) || GetFileContents(apacheConf) != apache;
+    if (changed) {
+        PutFileContents(apacheConf, apache);
+    }
+    if (!FileExists("/usr/sbin/dnsmasq")) {
+        // dnsmasq is in the install package list, so this only happens on a box
+        // that has had it removed. Degrade rather than leave the service unit
+        // failing in a loop: the redirect above and DHCP option 114 still work,
+        // which covers a client that reaches FPP by address and a recent
+        // phone/tablet respectively -- it is the older probe-based detection
+        // that needs the wildcard answers and will not fire. Leaving the conf
+        // file absent is also what keeps the unit's ConditionPathExists from
+        // starting something that cannot run.
+        printf("FPP - Captive portal: /usr/sbin/dnsmasq is missing, so hotspot DNS will not be redirected.\n");
+        printf("      Install it with 'apt-get install dnsmasq' for portal detection on older clients.\n");
+        if (FileExists(dnsConf)) {
+            unlink(dnsConf.c_str());
+            execbg("/usr/bin/systemctl disable --now fpp-captive-dns.service > /dev/null 2>&1 &");
+        }
+        return changed;
+    }
+    // One backgrounded subshell rather than two racing systemctl calls, so the
+    // enable is always in place before the start. Backgrounded for the same
+    // reason as the disable above: this path runs during boot, where fppinit is
+    // ordered before systemd-networkd and a systemctl call can block for
+    // seconds on a manager that is still coming up. Starting before the AP
+    // address exists is expected and handled: dnsmasq exits, and the unit's
+    // Restart=on-failure brings it back every 5s until networkd has assigned
+    // the address and the bind succeeds.
+    if (!FileExists(dnsConf) || GetFileContents(dnsConf) != dns) {
+        PutFileContents(dnsConf, dns);
+        execbg("(/usr/bin/systemctl enable fpp-captive-dns.service; /usr/bin/systemctl reload-or-restart fpp-captive-dns.service) > /dev/null 2>&1 &");
+    } else {
+        execbg("(/usr/bin/systemctl enable fpp-captive-dns.service; /usr/bin/systemctl start fpp-captive-dns.service) > /dev/null 2>&1 &");
+    }
+    return changed;
+}
+
 // The [DHCPServer] block for the tethering AP.  The pool comes from
 // config/interface.<iface> (the DHCP Pool Offset / Size fields on the Network
 // page) whenever that file exists: maybeEnableTethering() rewrites this
@@ -171,7 +462,19 @@ static void AppendTetherDHCPServerSection(std::string& content, const std::strin
         .append(std::to_string(offset))
         .append("\nPoolSize=")
         .append(std::to_string(poolSize))
-        .append("\nEmitDNS=no\n\n");
+        .append("\n");
+    // The AP hands out no DNS server by default -- there is nothing upstream of
+    // it to resolve against.  A captive portal needs the opposite: clients must
+    // ask us, because the wildcard answers are the whole mechanism that gets
+    // their connectivity probe to our web server.  Option 114 (RFC 8910) is the
+    // direct route for clients new enough to read it.
+    if (TetherCaptivePortalEnabled()) {
+        content.append("EmitDNS=yes\nDNS=").append(TETHER_IP).append("\n");
+        content.append("SendOption=114:string:").append(GetTetherCaptivePortalURL()).append("\n");
+    } else {
+        content.append("EmitDNS=no\n");
+    }
+    content.append("\n");
     if (FileExists(FPP_MEDIA_DIR + "/config/leases." + interface)) {
         content.append(GetFileContents(FPP_MEDIA_DIR + "/config/leases." + interface));
         content.append("\n");
@@ -309,6 +612,7 @@ void setupNetwork(bool fullReload) {
                 int DHCPPOOLSIZE = getIntFromMap(interfaceSettings, "DHCPPOOLSIZE", 50);
                 int ROUTEMETRIC = getIntFromMap(interfaceSettings, "ROUTEMETRIC", 0);
                 int IPFORWARDING = getIntFromMap(interfaceSettings, "IPFORWARDING", 0);
+                bool isTetherAP = false;
 
                 if (DHCPSERVER == 1) {
                     std::string address = interfaceSettings["ADDRESS"];
@@ -343,7 +647,8 @@ void setupNetwork(bool fullReload) {
                         filesNeeded["/etc/hostapd/hostapd.conf"] = CreateHostAPDConfig(interface);
                         DHCPSERVER = 1;
                         hostapd = true;
-                        addressLines.append("Address=192.168.8.1/24\n");
+                        isTetherAP = true;
+                        addressLines.append("Address=").append(TETHER_IP).append("/24\n");
                     } else if (!interfaceSettings["SSID"].empty()) {
                         bool wpa3 = settingEnabled(interfaceSettings, "WPA3");
                         bool backupWpa3 = settingEnabled(interfaceSettings, "BACKUPWPA3");
@@ -486,7 +791,15 @@ void setupNetwork(bool fullReload) {
                     // as an unknown key on older systemd (verified: an unrecognized
                     // [DHCPServer] key logs a warning but doesn't break parsing).
                     content.append("[DHCPServer]\nPersistLeases=yes\nDefaultLeaseTimeSec=8h\nMaxLeaseTimeSec=8h\nPoolOffset=").append(std::to_string(DHCPOFFSET)).append("\nPoolSize=").append(std::to_string(DHCPPOOLSIZE)).append("\n");
-                    if (!dnsSettings["DNS1"].empty()) {
+                    if (isTetherAP && TetherCaptivePortalEnabled()) {
+                        // Deliberately overrides DNS1 here: the only resolver reachable
+                        // from the hotspot is ours, and its wildcard answers are what
+                        // steer a joining client's connectivity probe at our web server.
+                        // Option 114 (RFC 8910) hands the portal URL over directly for
+                        // clients new enough to read it.
+                        content.append("EmitDNS=yes\nDNS=").append(TETHER_IP).append("\n");
+                        content.append("SendOption=114:string:").append(GetTetherCaptivePortalURL()).append("\n");
+                    } else if (!dnsSettings["DNS1"].empty()) {
                         content.append("EmitDNS=yes\nDNS=").append(dnsSettings["DNS1"]).append("\n");
                     }
                     content.append("\n");
@@ -510,14 +823,21 @@ void setupNetwork(bool fullReload) {
         content.append(tetherInterface).append("\nType=wlan\n\n"
                                                "[Network]\n"
                                                "DHCP=no\n"
-                                               "Address=192.168.8.1/24\n"
-                                               "DHCPServer=yes\n\n");
+                                               "Address=")
+            .append(TETHER_IP)
+            .append("/24\n"
+                    "DHCPServer=yes\n\n");
         AppendTetherDHCPServerSection(content, tetherInterface);
         filesNeeded["/etc/systemd/network/10-" + tetherInterface + ".network"] = content;
         hostapd = true;
     }
 
     bool reloadApache = false;
+    // `hostapd` is true exactly when this configuration brings the AP up, which
+    // is the only situation a captive portal applies to.  Every other case takes
+    // the Apache include away again, so a hotspot that has been turned off stops
+    // redirecting instead of leaving a rule behind that no longer has a subnet.
+    reloadApache |= ConfigureTetherCaptivePortal(tetherInterface, hostapd && TetherCaptivePortalEnabled());
     if (dhcpProxies.empty() && FileExists(dhcpProxyFile)) {
         unlink(dhcpProxyFile.c_str());
         reloadApache = true;
@@ -1441,16 +1761,34 @@ void maybeEnableTethering() {
         content.append(tetherInterface).append("\nType=wlan\n\n"
                                                "[Network]\n"
                                                "DHCP=no\n"
-                                               "Address=192.168.8.1/24\n"
-                                               "DHCPServer=yes\n\n");
+                                               "Address=")
+            .append(TETHER_IP)
+            .append("/24\n"
+                    "DHCPServer=yes\n\n");
 
         AppendTetherDHCPServerSection(content, tetherInterface);
         PutFileContents("/etc/systemd/network/10-" + tetherInterface + ".network", content);
+        if (ConfigureTetherCaptivePortal(tetherInterface, TetherCaptivePortalEnabled()) &&
+            !contains(execAndReturn("/usr/bin/systemctl is-active apache2"), "inactive")) {
+            execbg("/usr/bin/systemctl reload-or-restart apache2 &");
+        }
         unblockWifi();
         exec("/usr/bin/systemctl reload-or-restart systemd-networkd.service");
         unblockWifi();
         exec("/usr/bin/systemctl reload-or-restart hostapd.service");
         exec("/usr/bin/systemctl enable hostapd.service");
+    } else {
+        // te == 0 (a real network turned up) or te == 2 (no adapter). Either way
+        // there is no hotspot to run a portal on, and a leftover redirect would
+        // only sit in Apache's config for the next boot to find.
+        removeTetherCaptivePortal();
+    }
+}
+
+void removeTetherCaptivePortal() {
+    if (ConfigureTetherCaptivePortal("", false) &&
+        !contains(execAndReturn("/usr/bin/systemctl is-active apache2"), "inactive")) {
+        exec("/usr/bin/systemctl reload-or-restart apache2");
     }
 }
 void detectNetworkModules() {

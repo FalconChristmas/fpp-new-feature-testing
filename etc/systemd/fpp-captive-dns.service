@@ -1,0 +1,46 @@
+[Unit]
+Description=FPP Tethering Captive Portal DNS
+# Answers every DNS lookup made on the tethering AP with FPP's own address, so
+# a joining client's OS connectivity probe reaches FPP's web server (where the
+# captive-portal redirect in config/captive-portal.conf turns it into a 302)
+# instead of failing to resolve. Without this a phone just reports "no
+# internet" and never offers to open the portal.
+#
+# Deliberately a separate dnsmasq instance rather than the packaged
+# dnsmasq.service: that one is disabled on FPP and reads /etc/dnsmasq.d, where
+# usb.conf would start handing out DHCP leases on usb0/usb1 the moment it came
+# up. Turning on a captive portal should not change USB gadget networking.
+#
+# ConditionPathExists is the real switch. fppinit writes the conf file when
+# Network -> Tethering -> Captive Portal is on and deletes it otherwise, so a
+# unit left enabled from a previous configuration starts, finds no conf, and is
+# skipped rather than failing.
+ConditionPathExists=/etc/fpp-captive-dns.conf
+After=network.target systemd-networkd.service
+# No start rate limiting. fppinit starts this service itself, and it is ordered
+# before systemd-networkd, so at boot the AP address reliably does not exist yet
+# and the first few starts are *meant* to fail (see Restart= below). The default
+# limit of 5 starts in 10s could give up on a board where the interface takes a
+# while to come up, leaving the hotspot with no resolver and no captive portal.
+StartLimitIntervalSec=0
+
+[Service]
+# -k keeps dnsmasq in the foreground so systemd supervises the real process
+# rather than the parent of a fork it cannot see.
+ExecStart=/usr/sbin/dnsmasq -k --conf-file=/etc/fpp-captive-dns.conf
+Type=simple
+# This is the retry loop that gets the service onto the AP address. The conf
+# names that address explicitly with bind-interfaces, so dnsmasq exits 2 with
+# "Cannot assign requested address" until systemd-networkd has assigned it --
+# expected at boot, and the same mechanism recovers a hotspot reconfigured
+# underneath a running instance.
+#
+# Deliberately not bind-dynamic, which would start successfully against whatever
+# is up at that instant and never pick the IPv4 address up when it appears: the
+# process stays bound to the interface's IPv6 link-local alone and silently
+# answers nothing on 192.168.8.1.
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -116,6 +116,10 @@ void announceIPAddresses();
 // Turn off 802.11 power saving on all wireless interfaces.
 void disableWLANPowerManagement();
 void maybeEnableTethering();
+// Tear down the tethering captive portal (Apache redirect + the wildcard DNS
+// instance).  maybeEnableTethering() already does this whenever it decides not
+// to tether; this is for the paths that drop the AP without going through it.
+void removeTetherCaptivePortal();
 void detectNetworkModules();
 void removeDummyInterface();
 

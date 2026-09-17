@@ -510,6 +510,9 @@ int main(int argc, char* argv[]) {
                     exec("systemctl stop hostapd.service");
                     exec("systemctl disable hostapd.service");
                     exec("systemctl reload-or-restart systemd-networkd.service");
+                    // The AP is gone, so the captive portal's redirect and its
+                    // wildcard resolver have to go with it.
+                    removeTetherCaptivePortal();
                 }
             }
         }
