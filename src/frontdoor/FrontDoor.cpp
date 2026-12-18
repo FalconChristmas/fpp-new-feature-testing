@@ -88,6 +88,74 @@ std::string urlDecode(const std::string& s) {
     return out;
 }
 
+// Runs of slashes merged and "." and ".." segments resolved, as Apache's
+// ap_normalize_path does with MergeSlashes on.  False when ".." climbs above
+// the root.
+bool normalizeSegments(const std::string& p, std::string& out) {
+    if (p.empty() || p[0] != '/') {
+        return false;
+    }
+    std::vector<std::string> segs;
+    size_t start = 1;
+    bool trailing = false;
+    while (start <= p.size()) {
+        size_t end = p.find('/', start);
+        std::string seg = p.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        bool last = end == std::string::npos;
+        if (seg == "..") {
+            if (segs.empty()) {
+                return false;
+            }
+            segs.pop_back();
+            trailing = true;
+        } else if (seg == "." || seg.empty()) {
+            trailing = true;
+        } else {
+            segs.push_back(seg);
+            trailing = false;
+        }
+        if (last) {
+            break;
+        }
+        start = end + 1;
+    }
+    out = "/";
+    for (size_t i = 0; i < segs.size(); ++i) {
+        out += segs[i];
+        if (i + 1 < segs.size() || trailing) {
+            out += "/";
+        }
+    }
+    return true;
+}
+
+// The path as Apache maps it.  The raw path is normalized with its
+// unreserved characters decoded (so %2e is a dot); then, with
+// AllowEncodedSlashes on, %2F decodes to a separator and the decoded path is
+// normalized again: "/a/..%2Fb" is "/b" and "/Logs/%2Fvar" is "/Logs/var",
+// as Apache hands them on.  rawOut keeps the rest of the escapes, for fppd.
+bool normalizePath(const std::string& raw, std::string& rawOut, std::string& decodedOut) {
+    std::string p;
+    p.reserve(raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] == '%' && i + 2 < raw.size() && isxdigit((unsigned char)raw[i + 1]) && isxdigit((unsigned char)raw[i + 2])) {
+            unsigned char c = (unsigned char)std::stoi(raw.substr(i + 1, 2), nullptr, 16);
+            if (isalnum(c) || c == '-' || c == '.' || c == '_' || c == '~') {
+                p.push_back((char)c);
+                i += 2;
+                continue;
+            }
+        }
+        p.push_back(raw[i]);
+    }
+    return normalizeSegments(p, rawOut) && normalizeSegments(urlDecode(rawOut), decodedOut);
+}
+
+// True when a decoded path has a ".." segment (normalizePath leaves none).
+bool hasDotDot(const std::string& decoded) {
+    return decoded.find("/../") != std::string::npos || (decoded.size() >= 3 && decoded.compare(decoded.size() - 3, 3, "/..") == 0);
+}
+
 // Every byte but [A-Za-z0-9_.~-] escaped, as mod_rewrite's [B] escapes a
 // back-reference: the page reads back exactly the path it was given.
 std::string escapeAll(const std::string& s) {
@@ -95,6 +163,34 @@ std::string escapeAll(const std::string& s) {
     std::string out;
     for (unsigned char c : s) {
         if (isalnum(c) || c == '_' || c == '.' || c == '~' || c == '-') {
+            out.push_back((char)c);
+        } else {
+            out.push_back('%');
+            out.push_back(hex[c >> 4]);
+            out.push_back(hex[c & 15]);
+        }
+    }
+    return out;
+}
+
+// A decoded path escaped again for a Location, its slashes kept.
+std::string escapePath(const std::string& s) {
+    std::string out;
+    size_t start = 0;
+    for (size_t slash; (slash = s.find('/', start)) != std::string::npos; start = slash + 1) {
+        out += escapeAll(s.substr(start, slash - start)) + "/";
+    }
+    return out + escapeAll(s.substr(start));
+}
+
+// A decoded path escaped as mod_rewrite escapes a substitution
+// (ap_escape_uri): everything but alphanumerics, "/" and $-_.+!*'(),:@&=~.
+std::string escapeUriPath(const std::string& s) {
+    static const char* hex = "0123456789ABCDEF";
+    static const std::string keep = "/$-_.+!*'(),:@&=~";
+    std::string out;
+    for (unsigned char c : s) {
+        if (isalnum(c) || keep.find((char)c) != std::string::npos) {
             out.push_back((char)c);
         } else {
             out.push_back('%');
@@ -328,7 +424,8 @@ void runPhp(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&
         params.emplace_back("HTTP_COOKIE", c);
     }
     bool head = req->method() == Head;
-    // No Cache-Control from the page: revalidated, as ExpiresDefault does.
+    // Relay gives an answer with no lifetime of its own max-age=0, as
+    // ExpiresDefault does.
     startWorker(cb, extras, [req, cb, params = std::move(params), head, extras = std::move(extras)]() mutable {
         Relay relay(cb, head, extras);
         Timeouts t;
@@ -379,12 +476,17 @@ void runHttp(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr
 // with PATH_INFO after it.
 void serveFromWww(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, const std::string& urlPath,
                   const std::string& query, HeaderList extras) {
+    // A ".." made of %2F never names a file: no climbing out of www.
+    if (hasDotDot(urlPath)) {
+        cb(status(404, extras, "Not Found"));
+        return;
+    }
     std::string fs = cfg.www + urlPath;
     struct stat st;
     if (isDir(fs)) {
         if (urlPath.empty() || urlPath.back() != '/') {
             // DirectorySlash
-            auto r = HttpResponse::newRedirectionResponse(req->getOriginalPath() + "/" + (query.empty() ? "" : "?" + query),
+            auto r = HttpResponse::newRedirectionResponse(escapePath(urlPath) + "/" + (query.empty() ? "" : "?" + query),
                                                           k301MovedPermanently);
             cb(withHeaders(r, extras));
             return;
@@ -454,6 +556,13 @@ void routeApi(const HttpRequestPtr& req, std::function<void(const HttpResponsePt
     // controllers cannot be run directly.
     std::string rel = decoded.substr(5);
     std::string rawRel = raw.size() > 5 ? raw.substr(5) : "";
+    // What fppd is sent.  Apache's rules hand on their match, the decoded
+    // path escaped again as mod_rewrite escapes it, so what is routed is what
+    // fppd gets.  Only overlays and models are passed as the client escaped
+    // them (a "%2B" in a model name stays one, not a "+" fppd reads as a
+    // space); their raw path can only differ by escapes that stay inside
+    // overlays/ or models.
+    std::string fppdRel = escapeUriPath(rel);
     std::string q = query.empty() ? "" : "?" + query;
 
     // fppd's own routes, as they were asked (still encoded).  /fppd/ is the
@@ -465,24 +574,27 @@ void routeApi(const HttpRequestPtr& req, std::function<void(const HttpResponsePt
     fppd.idleMs = 60000;
     if (startsWith(rel, "fppd/") && !startsWith(rel, "fppd/plugin/")) {
         fppd.idleMs = 10000;
-        runHttp(req, std::move(cb), cfg.fppdHost, cfg.fppdPort, "/" + rawRel + q, fppd, std::move(extras));
+        runHttp(req, std::move(cb), cfg.fppdHost, cfg.fppdPort, "/" + fppdRel + q, fppd, std::move(extras));
         return;
     }
     for (const char* prefix : { "fppd/plugin/", "overlays/", "models", "command", "player", "gpio", "variables", "aes67", "opusrtp" }) {
         if (startsWith(rel, prefix)) {
-            runHttp(req, std::move(cb), cfg.fppdHost, cfg.fppdPort, "/" + rawRel + q, fppd, std::move(extras));
+            bool asSent = startsWith(rel, "overlays/") || startsWith(rel, "models");
+            runHttp(req, std::move(cb), cfg.fppdHost, cfg.fppdPort, "/" + (asSent ? rawRel : fppdRel) + q, fppd, std::move(extras));
             return;
         }
     }
-    if (rel == "plugin-apis/internal" || startsWith(rel, "plugin-apis/internal/")) {
+    // fppd's internal routes are refused whatever their case ([NC] in
+    // Apache): fppd's router ignores case, so /Internal/ reaches them too.
+    std::string relLower = lower(rel);
+    if (relLower == "plugin-apis/internal" || startsWith(relLower, "plugin-apis/internal/")) {
         cb(status(403, extras, "Forbidden"));
         return;
     }
     if (startsWith(rel, "plugin-apis/")) {
-        runHttp(req, std::move(cb), cfg.fppdHost, cfg.fppdPort, "/" + rawRel.substr(12) + q, fppd, std::move(extras));
+        runHttp(req, std::move(cb), cfg.fppdHost, cfg.fppdPort, "/" + fppdRel.substr(12) + q, fppd, std::move(extras));
         return;
     }
-    std::string relLower = lower(rel);
     if (relLower == "help" || startsWith(relLower, "help/")) {
         cb(withHeaders(HttpResponse::newRedirectionResponse("/api/", k301MovedPermanently), extras));
         return;
@@ -498,17 +610,12 @@ void routeApi(const HttpRequestPtr& req, std::function<void(const HttpResponsePt
 }
 
 void route(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    std::string raw = req->getOriginalPath();
+    std::string raw;
+    std::string decoded;
     std::string query = req->query();
-    std::string decoded = urlDecode(raw);
     HeaderList extras{ { "X-Content-Type-Options", "nosniff" } };
-
-    if (decoded.empty() || decoded[0] != '/' || decoded.find('\0') != std::string::npos) {
-        cb(status(400, extras, "Bad Request"));
-        return;
-    }
-    // No climbing out of www.
-    if (decoded.find("/../") != std::string::npos || decoded.size() >= 3 && decoded.compare(decoded.size() - 3, 3, "/..") == 0) {
+    // Climbing above the root is refused, as Apache does.
+    if (!normalizePath(req->getOriginalPath(), raw, decoded) || decoded.find('\0') != std::string::npos) {
         cb(status(400, extras, "Bad Request"));
         return;
     }
@@ -521,7 +628,7 @@ void route(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)
             Timeouts t;
             t.idleMs = 1200 * 1000;
             size_t cut = strlen(prefix) - 1;
-            runHttp(req, std::move(cb), "127.0.0.1", port, raw.substr(cut) + (query.empty() ? "" : "?" + query), t, std::move(extras));
+            runHttp(req, std::move(cb), "127.0.0.1", port, escapeUriPath(decoded.substr(cut)) + (query.empty() ? "" : "?" + query), t, std::move(extras));
             return;
         }
     }
@@ -628,6 +735,9 @@ int main(int argc, char** argv) {
     a.setThreadNum(cfg.threads);
     // Every request comes to route(): drogon's own file serving is off.
     a.setFileTypes({});
+    // Nor does it turn "/" into "/index.html" before route() sees it: the
+    // directory's index is chosen there, as Apache's DirectoryIndex does.
+    a.setHomePage("");
     a.setDefaultHandler(route);
     // Uploads go to PHP whole (media files can be large); bodies above 1 MB
     // wait in a temporary file rather than in memory.

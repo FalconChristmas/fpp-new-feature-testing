@@ -170,8 +170,11 @@ ReadResult readSome(int fd, std::string& into, int idleMs, Relay& relay) {
         if (r < 0 && errno != EINTR) {
             return ReadResult::Error;
         }
+        // Every pass, not only a quiet one: an upstream that sends more often
+        // than the poll's 100 ms (an SSE frame stream) must still go out as a
+        // stream once the answer has waited long enough.
+        relay.tick();
         if (r <= 0) {
-            relay.tick();
             continue;
         }
         char buf[65536];

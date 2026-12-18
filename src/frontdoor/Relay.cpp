@@ -102,7 +102,11 @@ void Relay::applyHeaders(const drogon::HttpResponsePtr& resp) {
             continue;
         }
         if (n == "content-type") {
-            resp->setContentTypeString(value);
+            // AddDefaultCharset utf-8: Apache names the charset of a
+            // text/plain or text/html answer that does not.
+            std::string t = lower(value);
+            bool needsCharset = (t.rfind("text/plain", 0) == 0 || t.rfind("text/html", 0) == 0) && t.find("charset") == std::string::npos;
+            resp->setContentTypeString(needsCharset ? value + "; charset=utf-8" : value);
             haveType = true;
         } else if (n == "set-cookie") {
             addSetCookie(resp, value);
@@ -119,6 +123,12 @@ void Relay::applyHeaders(const drogon::HttpResponsePtr& resp) {
         if (resp->getHeader(name).empty()) {
             resp->addHeader(name, value);
         }
+    }
+    // A script's or fppd's answer that gives no lifetime of its own is
+    // revalidated each time, as Apache's ExpiresDefault "access plus 0
+    // seconds" makes it (mod_expires leaves errors alone).
+    if (status < 400 && resp->getHeader("cache-control").empty() && resp->getHeader("expires").empty()) {
+        resp->addHeader("Cache-Control", "max-age=0");
     }
 }
 
