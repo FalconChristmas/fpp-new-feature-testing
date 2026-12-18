@@ -1983,16 +1983,22 @@ configure_fpp_apt_repo() {
 Types: deb
 URIs: ${FPP_APT_REPO_URL}
 Suites: ${FPP_APT_REPO_SUITE}
-Components: main
+Components: main fpp11
 Signed-By: /usr/share/keyrings/fpp-archive-keyring.gpg
 EOF
+    apt-get update || echo "FPP - WARNING: apt-get update failed for FPP repo"
+    # FPP 11's drogon (component fpp11): newer than Debian's under the same
+    # package names, so this upgrades what PACKAGE_LIST installed.  Even under
+    # --skip-apt-install: FPP is compiled further down this script, and has
+    # to be compiled against the library it will run with.
+    DEBIAN_FRONTEND=noninteractive apt-get install -y libdrogon-dev libdrogon1t64 libtrantor-dev libtrantor1 \
+        || echo "FPP - WARNING: FPP's drogon could not be installed (repo unreachable?)"
     # Docker passes --skip-apt-install and installs nocc from its Dockerfile so
     # the package lands in a cached layer; there we just leave the repo set up.
     if $skip_apt_install; then
         echo "FPP - (skip-apt-install) FPP repo configured; 'nocc' left to caller"
         return 0
     fi
-    apt-get update || echo "FPP - WARNING: apt-get update failed for FPP repo"
     DEBIAN_FRONTEND=noninteractive apt-get install -y nocc \
         || echo "FPP - WARNING: 'apt-get install nocc' failed (repo unreachable?)"
 }

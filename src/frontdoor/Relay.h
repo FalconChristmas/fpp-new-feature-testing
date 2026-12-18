@@ -12,6 +12,14 @@
  */
 
 #include <drogon/HttpResponse.h>
+#include <drogon/version.h>
+
+// Streaming a response as it arrives needs drogon's async stream responses
+// (1.9.2+).  Debian 13 has 1.9.0; FPP 11 takes a newer drogon from FPP's own
+// apt component (fpp-apt pool/fpp11, built by FalconChristmas/drogon).
+#if MAJOR < 1 || (MAJOR == 1 && MINOR < 9) || (MAJOR == 1 && MINOR == 9 && PATCH < 2)
+#error "fpp-frontdoor needs drogon 1.9.2 or newer: on Debian, list FPP's apt component fpp11 (see SD/FPP_Install.sh)"
+#endif
 
 #include <chrono>
 #include <functional>
