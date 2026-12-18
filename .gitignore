@@ -36,6 +36,7 @@ src/fppversion_defines.h
 src/fsequtils
 src/fpprtc
 src/fppinit
+src/fpp-frontdoor
 src/util/seqdump
 src/Makefile.local
 src/libfpp*.so
@@ -64,6 +65,7 @@ src/fppcapedetect
 src/fppd
 src/fppd.xcodeproj/project.xcworkspace/xcshareddata
 src/fppinit
+src/fpp-frontdoor
 src/fppmm
 src/fppoled
 src/fppversion.c
