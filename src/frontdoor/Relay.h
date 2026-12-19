@@ -23,11 +23,14 @@
 
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace frontdoor {
+
+class GzipStream;
 
 using Callback = std::function<void(const drogon::HttpResponsePtr&)>;
 using HeaderList = std::vector<std::pair<std::string, std::string>>;
@@ -56,9 +59,21 @@ public:
     // Before headers(): answer with this status instead.
     void fail(int status, const std::string& message);
     bool started() const { return haveHeaders; }
+    // A response passed on from another device under /proxy/: a gzip body
+    // is expanded for a client that did not ask for gzip, as Apache's
+    // INFLATE filter there does, and passed on as it came otherwise.
+    void passThrough(bool inflateGzip);
+    // The client's Accept-Encoding: an answer of a type Apache compresses is
+    // gzipped for a client that takes it (see Compress.h).
+    void acceptEncoding(const std::string& ae);
+    // The answer is a script's (FastCGI), not a proxied server's: Apache's
+    // "Header unset" list does not reach a script's own headers, so they go
+    // out as it sent them (PHP's own Expires, say).
+    void fromScript();
 
 private:
     void applyHeaders(const drogon::HttpResponsePtr& resp);
+    void headLength(const drogon::HttpResponsePtr& resp);
     bool startStreaming();
 
     Callback callback;
@@ -72,6 +87,16 @@ private:
     std::chrono::steady_clock::time_point headersAt;
     drogon::ResponseStreamPtr stream;
     bool clientGone = false;
+    bool proxied = false;
+    bool inflateGzip = false;
+    struct Inflater;
+    std::unique_ptr<Inflater> inflater;
+    std::string clientAcceptEncoding;
+    bool scriptAnswer = false;
+    bool compressing = false; // decided at the headers
+    std::unique_ptr<GzipStream> gzip;
+    bool compressible() const;
+    bool deliver(const char* data, size_t len);
 };
 
 // The front door's own answer for a request it could not pass on.

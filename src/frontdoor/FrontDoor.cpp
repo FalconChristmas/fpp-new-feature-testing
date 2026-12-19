@@ -18,12 +18,14 @@
 // plugins), so a player whose fppd is stopped, wedged or crashing still has
 // its UI.  See the FPP 11 plan for where this is going.
 //
-// Not yet here (Apache still does them): WebSocket proxying (/ws, /fppdws),
-// /proxy/<ip>/, the cross-site gate, CSP, the UI password, /localonly,
-// virtualdisplay_assets, directory listings and git over HTTP.
+// Not yet here (Apache still does them): directory listings.
 
+#include "Compress.h"
+#include "Policy.h"
+#include "Proxy.h"
 #include "Relay.h"
 #include "Upstream.h"
+#include "WsProxy.h"
 
 #include <drogon/drogon.h>
 
@@ -37,6 +39,8 @@
 #include <ctime>
 #include <regex>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <thread>
 
 using namespace drogon;
@@ -53,11 +57,14 @@ struct Config {
     std::string fppdHost = "127.0.0.1";
     int fppdPort = 32322;
     int threads = 4;
+    std::string errorLog; // default: <media>/logs/apache2-error.log
 };
 Config cfg;
 
 // Requests waiting on PHP or fppd, each on a thread of its own.
 std::atomic<int> upstreamThreads{ 0 };
+std::atomic<unsigned long long> requestsServed{ 0 };
+const time_t startedAt = time(nullptr);
 constexpr int MAX_UPSTREAM_THREADS = 256;
 
 /////////////////////////////////////////////////////////////////////////////
@@ -183,24 +190,6 @@ std::string escapePath(const std::string& s) {
     return out + escapeAll(s.substr(start));
 }
 
-// A decoded path escaped as mod_rewrite escapes a substitution
-// (ap_escape_uri): everything but alphanumerics, "/" and $-_.+!*'(),:@&=~.
-std::string escapeUriPath(const std::string& s) {
-    static const char* hex = "0123456789ABCDEF";
-    static const std::string keep = "/$-_.+!*'(),:@&=~";
-    std::string out;
-    for (unsigned char c : s) {
-        if (isalnum(c) || keep.find((char)c) != std::string::npos) {
-            out.push_back((char)c);
-        } else {
-            out.push_back('%');
-            out.push_back(hex[c >> 4]);
-            out.push_back(hex[c & 15]);
-        }
-    }
-    return out;
-}
-
 std::string extensionOf(const std::string& path) {
     size_t slash = path.rfind('/');
     size_t dot = path.rfind('.');
@@ -271,8 +260,33 @@ bool isStaticAsset(const std::string& ext) {
     return std::regex_match(ext, assets);
 }
 
+// The types etc/apache2.site gives by extension (AddType), with utf-8 named
+// where it adds that (AddCharset); drogon's own table differs for some
+// (image/vnd.microsoft.icon for .ico).  Empty for the rest.
+std::string siteType(const std::string& ext) {
+    static const std::unordered_map<std::string, std::string> types = {
+        { "xml", "text/xml" }, { "json", "application/json" }, { "rss", "application/rss+xml" }, { "map", "application/json" },
+        { "js", "text/javascript" }, { "mjs", "text/javascript" }, { "webmanifest", "application/manifest+json" },
+        { "appcache", "text/cache-manifest" }, { "f4a", "audio/mp4" }, { "f4b", "audio/mp4" }, { "m4a", "audio/mp4" },
+        { "oga", "audio/ogg" }, { "ogg", "audio/ogg" }, { "spx", "audio/ogg" }, { "mp4", "video/mp4" }, { "mp4v", "video/mp4" },
+        { "mpg4", "video/mp4" }, { "ogv", "video/ogg" }, { "webm", "video/webm" }, { "flv", "video/x-flv" }, { "png", "image/png" },
+        { "svg", "image/svg+xml" }, { "svgz", "image/svg+xml" }, { "cur", "image/x-icon" }, { "ico", "image/x-icon" },
+        { "webp", "image/webp" }, { "eot", "application/vnd.ms-fontobject" }, { "woff", "font/woff" }, { "woff2", "font/woff2" },
+        { "ttf", "font/ttf" }, { "ttc", "font/collection" }, { "otf", "font/otf" }, { "vtt", "text/vtt" },
+    };
+    static const std::unordered_set<std::string> utf8 = { "appcache", "atom", "css", "js", "json", "manifest", "map",
+                                                           "mjs", "rdf", "rss", "svg", "vtt", "webmanifest", "xml" };
+    auto it = types.find(ext);
+    std::string t = it == types.end() ? "" : it->second;
+    if (!t.empty() && utf8.count(ext)) {
+        t += "; charset=utf-8";
+    }
+    return t;
+}
+
 void serveFile(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>& cb, const std::string& path,
                const std::string& query, const struct stat& st, HeaderList extras) {
+    setAnswerFile(req, path);
     std::string ext = extensionOf(path);
     if (hasRef(query)) {
         extras.emplace_back("Cache-Control", "max-age=31536000, immutable");
@@ -338,11 +352,35 @@ void serveFile(const HttpRequestPtr& req, std::function<void(const HttpResponseP
             }
             last = std::min(last, (long long)size - 1);
             auto r = HttpResponse::newFileResponse(path, (size_t)first, (size_t)(last - first + 1), true);
+            if (std::string t = siteType(ext); !t.empty()) {
+                r->setContentTypeString(t);
+            }
             cb(withHeaders(r, extras));
             return;
         }
     }
-    cb(withHeaders(HttpResponse::newFileResponse(path), extras));
+    auto r = HttpResponse::newFileResponse(path);
+    if (std::string t = siteType(ext); !t.empty()) {
+        r->setContentTypeString(t);
+    }
+    // mod_deflate's types go out gzipped to a client that takes it, with
+    // the file's own ETag.  Not a range: that is of the file as it is.
+    if (compressibleType(r->contentTypeString())) {
+        extras.emplace_back("Vary", "Accept-Encoding");
+        if (!req->isHead() && acceptsGzip(req->getHeader("accept-encoding"))) {
+            if (auto gz = gzippedFile(path, st)) {
+                auto c = HttpResponse::newHttpResponse();
+                c->setContentTypeString(r->contentTypeString());
+                c->setBody(*gz);
+                c->addHeader("Content-Encoding", "gzip");
+                c->setAllowCompression(false);
+                cb(withHeaders(c, extras));
+                return;
+            }
+        }
+    }
+    r->setAllowCompression(false);
+    cb(withHeaders(r, extras));
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -371,15 +409,16 @@ std::string hostOnly(const std::string& host) {
 }
 
 // A .php script, as Apache's proxy_fcgi hands it to php-fpm.
-void runPhp(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, const std::string& script,
-            const std::string& scriptName, const std::string& pathInfo, const std::string& queryString, HeaderList extras) {
+// A request's CGI environment, as Apache gives a script one.
+HeaderList cgiParams(const HttpRequestPtr& req, const std::string& script, const std::string& scriptName,
+                     const std::string& pathInfo, const std::string& queryString) {
     HeaderList params;
     std::string raw = req->getOriginalPath();
     std::string q = req->query();
     params.emplace_back("GATEWAY_INTERFACE", "CGI/1.1");
     params.emplace_back("SERVER_SOFTWARE", "fpp-frontdoor");
     params.emplace_back("SERVER_PROTOCOL", req->versionString());
-    params.emplace_back("REQUEST_METHOD", req->methodString());
+    params.emplace_back("REQUEST_METHOD", req->isHead() ? std::string("HEAD") : std::string(req->methodString()));
     params.emplace_back("REQUEST_URI", raw + (q.empty() ? "" : "?" + q));
     params.emplace_back("QUERY_STRING", queryString);
     params.emplace_back("SCRIPT_FILENAME", script);
@@ -423,11 +462,20 @@ void runPhp(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&
         }
         params.emplace_back("HTTP_COOKIE", c);
     }
-    bool head = req->method() == Head;
+    return params;
+}
+
+void runPhp(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, const std::string& script,
+            const std::string& scriptName, const std::string& pathInfo, const std::string& queryString, HeaderList extras) {
+    setAnswerFile(req, script);
+    HeaderList params = cgiParams(req, script, scriptName, pathInfo, queryString);
+    bool head = req->isHead();
     // Relay gives an answer with no lifetime of its own max-age=0, as
     // ExpiresDefault does.
     startWorker(cb, extras, [req, cb, params = std::move(params), head, extras = std::move(extras)]() mutable {
         Relay relay(cb, head, extras);
+        relay.acceptEncoding(req->getHeader("accept-encoding"));
+        relay.fromScript();
         Timeouts t;
         t.connectMs = 5000;
         t.idleMs = 1200 * 1000; // ProxyTimeout 1200, for long-running scripts
@@ -435,16 +483,60 @@ void runPhp(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&
     });
 }
 
+// /git/: the player's own fpp checkout over git's smart HTTP, read-only, by
+// git-http-backend run through scripts/git-http-backend-wrapper (as root:
+// the checkout is root's), as Apache's ScriptAlias /git/ runs it.
+void runGit(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, const std::string& pathInfo,
+            const std::string& query, HeaderList extras) {
+    std::string tree = cfg.www.substr(0, cfg.www.rfind('/'));
+    std::string wrapper = tree + "/scripts/git-http-backend-wrapper";
+    HeaderList env = cgiParams(req, wrapper, "/git", pathInfo, query);
+    env.emplace_back("GIT_PROJECT_ROOT", tree + "/.git");
+    env.emplace_back("GIT_HTTP_EXPORT_ALL", "1");
+    env.emplace_back("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+    bool head = req->isHead();
+    startWorker(cb, extras, [req, cb, env = std::move(env), wrapper, head, extras = std::move(extras)]() mutable {
+        Relay relay(cb, head, extras);
+        relay.acceptEncoding(req->getHeader("accept-encoding"));
+        relay.fromScript();
+        Timeouts t;
+        t.idleMs = 1200 * 1000;
+        relayCgi(wrapper, t, env, req->body(), relay);
+    });
+}
+
 // One of fppd's routes (or another local HTTP helper), passed as asked.
+// proxied: a request /proxy/ passes on to another device, with the headers
+// Apache's <Directory "/opt/fpp/www/proxy"> changes.
 void runHttp(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, const std::string& host, int port,
-             const std::string& target, Timeouts t, HeaderList extras) {
+             const std::string& target, Timeouts t, HeaderList extras, bool proxied = false) {
+    setAnswerFile(req, target);
     HeaderList headers;
     for (auto& [name, value] : req->headers()) {
         if (name == "connection" || name == "keep-alive" || name == "transfer-encoding" || name == "te" ||
-            name == "upgrade" || name == "proxy-connection" || name == "content-length" || name == "host") {
+            name == "upgrade" || name == "proxy-connection" || name == "content-length" || name == "host" ||
+            name == "x-forwarded-for" || name == "x-forwarded-host") {
+            continue;
+        }
+        if (proxied && (name == "origin" || name == "x-fpp-proxied")) {
             continue;
         }
         headers.emplace_back(name, value);
+    }
+    std::string peer = req->peerAddr().toIp();
+    bool loopback = startsWith(peer, "127.") || peer == "::1";
+    if (proxied) {
+        // The cross-site gate has judged this request already; its Origin
+        // (this player) would not match the next player's Host, whose gate
+        // would refuse it.  X-FPP-Proxied takes the local exemptions away
+        // from a request proxied back to this player's own address, except
+        // for a client that is itself on loopback (a kiosk browser), whose
+        // own mark, if it sent one, is passed on.
+        if (!loopback) {
+            headers.emplace_back("X-FPP-Proxied", "1");
+        } else if (!req->getHeader("x-fpp-proxied").empty()) {
+            headers.emplace_back("X-FPP-Proxied", req->getHeader("x-fpp-proxied"));
+        }
     }
     std::string cookies;
     for (auto& [k, v] : req->cookies()) {
@@ -453,18 +545,25 @@ void runHttp(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr
     if (!cookies.empty() && req->getHeader("cookie").empty()) {
         headers.emplace_back("Cookie", cookies);
     }
-    headers.emplace_back("Host", host + ":" + std::to_string(port));
-    headers.emplace_back("X-Forwarded-For", req->peerAddr().toIp());
+    headers.emplace_back("Host", port == 80 && proxied ? host : host + ":" + std::to_string(port));
+    std::string xff = req->getHeader("x-forwarded-for");
+    headers.emplace_back("X-Forwarded-For", xff.empty() ? peer : xff + ", " + peer);
     if (!req->getHeader("host").empty()) {
         headers.emplace_back("X-Forwarded-Host", req->getHeader("host"));
     }
     Endpoint ep;
     ep.host = host;
     ep.port = port;
-    std::string method = req->methodString();
-    bool head = req->method() == Head;
-    startWorker(cb, extras, [req, cb, ep, t, method, target, headers = std::move(headers), head, extras = std::move(extras)]() mutable {
+    // drogon routes a HEAD as a GET; the upstream is asked for a HEAD.
+    bool head = req->isHead();
+    std::string method = head ? std::string("HEAD") : std::string(req->methodString());
+    bool inflate = proxied && req->getHeader("accept-encoding").find("gzip") == std::string::npos;
+    startWorker(cb, extras, [req, cb, ep, t, method, target, headers = std::move(headers), head, extras = std::move(extras), proxied, inflate]() mutable {
         Relay relay(cb, head, extras);
+        relay.acceptEncoding(req->getHeader("accept-encoding"));
+        if (proxied) {
+            relay.passThrough(inflate);
+        }
         relayHttp(ep, t, method, target, headers, req->body(), relay);
     });
 }
@@ -609,7 +708,97 @@ void routeApi(const HttpRequestPtr& req, std::function<void(const HttpResponsePt
     runPhp(req, std::move(cb), script, "/api/index.php", "", qs, std::move(extras));
 }
 
+// Another device's pages and API, under /proxy/<host>/.  A WebSocket is
+// passed on by WsProxy, which asks routeProxy() the same way.
+void routeProxied(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, const std::string& decoded,
+                  const std::string& query, HeaderList extras) {
+    ProxyRequest pr;
+    pr.rawPath = req->getOriginalPath();
+    pr.path = decoded;
+    pr.query = query;
+    pr.method = req->isHead() ? std::string("HEAD") : std::string(req->methodString());
+    pr.header = [req](const std::string& n) { return req->getHeader(n); };
+    ProxyRoute r = routeProxy(pr, cfg.media);
+    switch (r.kind) {
+    case ProxyRoute::Forbidden:
+        cb(status(403, extras, "Forbidden"));
+        return;
+    case ProxyRoute::Redirect: {
+        // Apache sends the whole URL.
+        std::string loc = r.location;
+        if (!loc.empty() && loc[0] == '/' && !req->getHeader("host").empty()) {
+            loc = "http://" + req->getHeader("host") + loc;
+        }
+        cb(withHeaders(HttpResponse::newRedirectionResponse(loc, (HttpStatusCode)r.status), extras));
+        return;
+    }
+    case ProxyRoute::Http: {
+        Timeouts t;
+        // Another device: one that is off the network says so in seconds,
+        // not after Apache's 20 minutes.  A slow answer may still take
+        // as long as ProxyTimeout.
+        t.connectMs = 10000;
+        t.idleMs = 1200 * 1000;
+        runHttp(req, std::move(cb), r.host, r.port, r.target, t, std::move(extras), true);
+        return;
+    }
+    case ProxyRoute::WebSocket:
+        // Upgrade headers drogon did not take as a WebSocket (HTTP/1.0).
+        cb(status(400, extras, "Bad Request"));
+        return;
+    case ProxyRoute::None:
+        break;
+    }
+    serveFromWww(req, std::move(cb), decoded, query, std::move(extras));
+}
+
+// /server-status, where Apache's mod_status page was (the Troubleshooting
+// page's Webserver tab fetches it from the player itself): local clients
+// only.  ?auto is the machine-readable form.
+void serverStatus(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, HeaderList extras) {
+    long up = (long)(time(nullptr) - startedAt);
+    std::string host = req->getHeader("host").substr(0, req->getHeader("host").find(':'));
+    std::vector<std::pair<std::string, std::string>> rows = {
+        { "Server", "fpp-frontdoor" },
+        { "Uptime", std::to_string(up) },
+        { "Total Accesses", std::to_string(requestsServed.load()) },
+        { "Upstream Requests", std::to_string(upstreamThreads.load()) },
+        { "Upstream Limit", std::to_string(MAX_UPSTREAM_THREADS) },
+        { "WebSockets", std::to_string(openWebSockets()) },
+        { "HTTP Threads", std::to_string(cfg.threads) },
+        { "PHP", cfg.php.describe() },
+        { "fppd", cfg.fppdHost + ":" + std::to_string(cfg.fppdPort) },
+    };
+    auto r = HttpResponse::newHttpResponse();
+    std::string body;
+    if (req->query().find("auto") != std::string::npos) {
+        for (auto& [k, v] : rows) {
+            body += k + ": " + v + "\n";
+        }
+        r->setContentTypeString("text/plain; charset=utf-8");
+    } else {
+        auto esc = [](const std::string& s) {
+            std::string o;
+            for (char c : s) {
+                o += c == '<' ? "&lt;" : c == '>' ? "&gt;" : c == '&' ? "&amp;" : std::string(1, c);
+            }
+            return o;
+        };
+        body = "<!DOCTYPE html>\n<html><head><title>Front Door Status</title></head><body>\n<h1>fpp-frontdoor Status for " + esc(host) +
+               "</h1>\n<dl>\n";
+        for (auto& [k, v] : rows) {
+            body += "<dt>" + esc(k) + "</dt><dd>" + esc(v) + "</dd>\n";
+        }
+        body += "</dl>\n</body></html>\n";
+        r->setContentTypeString("text/html; charset=utf-8");
+    }
+    r->setBody(body);
+    r->addHeader("Cache-Control", "no-cache");
+    cb(withHeaders(r, extras));
+}
+
 void route(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    ++requestsServed;
     std::string raw;
     std::string decoded;
     std::string query = req->query();
@@ -618,6 +807,46 @@ void route(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)
     if (!normalizePath(req->getOriginalPath(), raw, decoded) || decoded.find('\0') != std::string::npos) {
         cb(status(400, extras, "Bad Request"));
         return;
+    }
+    if (refusedCrossSite(req, decoded)) {
+        cb(status(403, extras, "Forbidden"));
+        return;
+    }
+
+    if (decoded == "/server-status") {
+        std::string peer = req->getPeerAddr().toIp();
+        bool local = (startsWith(peer, "127.") || peer == "::1") && req->getHeader("x-fpp-proxied").empty();
+        if (!local) {
+            cb(status(403, extras, "Forbidden"));
+            return;
+        }
+        serverStatus(req, std::move(cb), std::move(extras));
+        return;
+    }
+
+    switch (checkAccess(req, decoded)) {
+    case Access::Granted:
+        break;
+    case Access::Forbidden:
+        cb(status(403, extras, "Forbidden"));
+        return;
+    case Access::NeedPassword: {
+        auto r = status(401, extras, "Unauthorized");
+        r->addHeader("WWW-Authenticate", "Basic realm=\"Falcon Player\"");
+        cb(r);
+        return;
+    }
+    }
+
+    // Files anyone with the file API can write (linked in from the media
+    // directory): never run as PHP, and sandboxed in the browser.
+    if (startsWith(decoded, "/virtualdisplay_assets/")) {
+        static const std::regex script("\\.(ph(ar|p[0-9]?|t|tml)|phps)$");
+        setSandboxed(req);
+        if (std::regex_search(decoded, script)) {
+            cb(status(403, extras, "Forbidden"));
+            return;
+        }
     }
 
     // The HTTP virtual displays stream to the page (SSE) from helpers of
@@ -633,9 +862,13 @@ void route(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)
         }
     }
 
-    if (decoded == "/ws" || startsWith(decoded, "/ws/") || startsWith(decoded, "/fppdws") || startsWith(decoded, "/proxy/") ||
-        startsWith(decoded, "/git/")) {
-        cb(status(501, extras, "Not Implemented in the front door yet"));
+    if (startsWith(decoded, "/proxy/")) {
+        routeProxied(req, std::move(cb), decoded, query, std::move(extras));
+        return;
+    }
+
+    if (startsWith(decoded, "/git/")) {
+        runGit(req, std::move(cb), decoded.substr(4), query, std::move(extras));
         return;
     }
 
@@ -677,6 +910,17 @@ void route(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)
         routeApi(req, std::move(cb), decoded, raw, query, std::move(extras));
         return;
     }
+    // The WLED app's web view (User-Agent wled-native/<n>), or ?wled=1, gets
+    // the WLED-styled overlay page instead of the FPP UI.
+    if (decoded == "/" || decoded == "/index.php") {
+        static const std::regex wledParam("(^|&)wled=1(&|$)");
+        if (lower(req->getHeader("user-agent")).find("wled-native") != std::string::npos || std::regex_search(query, wledParam)) {
+            std::string host = req->getHeader("host");
+            auto r = HttpResponse::newRedirectionResponse(host.empty() ? "/wled/" : "http://" + host + "/wled/", k302Found);
+            cb(withHeaders(r, extras));
+            return;
+        }
+    }
     serveFromWww(req, std::move(cb), decoded, query, std::move(extras));
 }
 
@@ -689,7 +933,8 @@ void usage(const char* argv0) {
             "  --port N         port to listen on (default 80)\n"
             "  --php ENDPOINT   FastCGI PHP: unix:/path or host:port (default unix:/run/php/php8.4-fpm.sock)\n"
             "  --fppd HOST:PORT fppd's API (default 127.0.0.1:32322)\n"
-            "  --threads N      HTTP threads (default 4)\n",
+            "  --threads N      HTTP threads (default 4)\n"
+            "  --error-log FILE PHP's messages (default MEDIA/logs/apache2-error.log, where Apache puts them)\n",
             argv0);
 }
 
@@ -721,6 +966,8 @@ int main(int argc, char** argv) {
             cfg.fppdPort = e.port;
         } else if (a == "--threads") {
             cfg.threads = std::atoi(next().c_str());
+        } else if (a == "--error-log") {
+            cfg.errorLog = next();
         } else {
             usage(argv[0]);
             return a == "--help" || a == "-h" ? 0 : 2;
@@ -729,6 +976,8 @@ int main(int argc, char** argv) {
     while (cfg.www.size() > 1 && cfg.www.back() == '/') {
         cfg.www.pop_back();
     }
+
+    setErrorLog(cfg.errorLog.empty() ? cfg.media + "/logs/apache2-error.log" : cfg.errorLog);
 
     auto& a = app();
     a.addListener(cfg.listen, (uint16_t)cfg.port);
@@ -739,12 +988,19 @@ int main(int argc, char** argv) {
     // directory's index is chosen there, as Apache's DirectoryIndex does.
     a.setHomePage("");
     a.setDefaultHandler(route);
+    // The /proxy rules are Apache's own, from the site config beside www.
+    setProxySiteConfig(cfg.www.substr(0, cfg.www.rfind('/') + 1) + "etc/apache2.site");
+    registerWebSocketProxy(cfg.fppdHost, cfg.fppdPort, cfg.media);
+    setCspFile(cfg.www.substr(0, cfg.www.rfind('/') + 1) + "etc/apache2.csp");
+    setMediaDir(cfg.media);
+    a.registerPreSendingAdvice([](const HttpRequestPtr& req, const HttpResponsePtr& resp) { addSecurityHeaders(req, resp); });
     // Uploads go to PHP whole (media files can be large); bodies above 1 MB
     // wait in a temporary file rather than in memory.
     a.setClientMaxBodySize((size_t)64 * 1024 * 1024 * 1024);
     a.setClientMaxMemoryBodySize(1024 * 1024);
     a.enableServerHeader(false);
-    a.enableGzip(true);
+    // Compression is the front door's own (Compress.h), as Apache's.
+    a.enableGzip(false);
     a.setLogLevel(trantor::Logger::kWarn);
     fprintf(stderr, "fpp-frontdoor: serving %s on %s:%d, PHP at %s, fppd at %s:%d\n", cfg.www.c_str(), cfg.listen.c_str(),
             cfg.port, cfg.php.describe().c_str(), cfg.fppdHost.c_str(), cfg.fppdPort);

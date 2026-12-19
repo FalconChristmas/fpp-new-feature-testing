@@ -45,6 +45,16 @@ struct Timeouts {
 void relayHttp(const Endpoint& ep, const Timeouts& t, const std::string& method, const std::string& target,
                const HeaderList& headers, std::string_view body, Relay& relay);
 
+// Where PHP's own messages go (a script's error_log(), its warnings): the
+// file Apache's ErrorLog names, as Apache puts them there.  Unset, stderr.
+void setErrorLog(const std::string& path);
+void logError(const std::string& message);
+
+// A CGI program run for one request, as Apache's ScriptAlias does: env is
+// its environment, body its stdin; its headers and output go to the relay,
+// its stderr to the error log.  Killed when nothing has come for t.idleMs.
+void relayCgi(const std::string& program, const Timeouts& t, const HeaderList& env, std::string_view body, Relay& relay);
+
 // A FastCGI request (php-fpm, php-cgi -b) with the given CGI parameters.
 void relayFastCGI(const Endpoint& ep, const Timeouts& t, const HeaderList& params, std::string_view body, Relay& relay);
 

@@ -20,12 +20,18 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <csignal>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <mutex>
+#include <vector>
+#include <sys/time.h>
 
 // macOS has no MSG_NOSIGNAL; it gets SO_NOSIGPIPE on the socket instead.
 #ifndef MSG_NOSIGNAL
@@ -33,6 +39,34 @@
 #endif
 
 namespace frontdoor {
+
+static std::mutex errorLogLock;
+static std::string errorLogPath;
+
+void setErrorLog(const std::string& path) {
+    std::lock_guard<std::mutex> l(errorLogLock);
+    errorLogPath = path;
+}
+
+void logError(const std::string& message) {
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+    struct tm tm;
+    localtime_r(&tv.tv_sec, &tm);
+    char when[64];
+    strftime(when, sizeof(when), "%a %b %d %H:%M:%S", &tm);
+    char year[8];
+    strftime(year, sizeof(year), "%Y", &tm);
+    char line[96];
+    snprintf(line, sizeof(line), "[%s.%06ld %s] [fpp-frontdoor:error] [pid %d] ", when, (long)tv.tv_usec, year, (int)getpid());
+    std::lock_guard<std::mutex> l(errorLogLock);
+    // Opened for each message, so a log rotated away is started again.
+    FILE* f = errorLogPath.empty() ? nullptr : fopen(errorLogPath.c_str(), "a");
+    fprintf(f ? f : stderr, "%s%s\n", line, message.c_str());
+    if (f) {
+        fclose(f);
+    }
+}
 
 Endpoint Endpoint::parse(const std::string& spec) {
     Endpoint e;
@@ -231,6 +265,50 @@ size_t headerEnd(const std::string& s, size_t& termLen) {
     }
     termLen = 2;
     return lf;
+}
+
+// A CGI script's header block (FastCGI's and a CGI program's alike): its
+// Status line, or 302 for a Location without one.
+int cgiHeaders(const std::string& block, HeaderList& keep) {
+    HeaderList hdrs;
+    parseHeaderLines(block, 0, hdrs);
+    int status = 200;
+    bool haveStatus = false;
+    bool haveLocation = false;
+    for (auto& [n, v] : hdrs) {
+        if (strcasecmp(n.c_str(), "status") == 0) {
+            status = std::atoi(v.c_str());
+            haveStatus = true;
+            continue;
+        }
+        if (strcasecmp(n.c_str(), "location") == 0) {
+            haveLocation = true;
+        }
+        keep.emplace_back(n, v);
+    }
+    if (haveLocation && !haveStatus) {
+        status = 302;
+    }
+    return status;
+}
+
+void logLines(std::string& pending, const char* data, size_t len, bool flush) {
+    pending.append(data, len);
+    size_t nl;
+    while ((nl = pending.find('\n')) != std::string::npos) {
+        std::string line = pending.substr(0, nl);
+        pending.erase(0, nl + 1);
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (!line.empty()) {
+            logError(line);
+        }
+    }
+    if (flush && !pending.empty()) {
+        logError(pending);
+        pending.clear();
+    }
 }
 
 } // namespace
@@ -453,26 +531,8 @@ void relayFastCGI(const Endpoint& ep, const Timeouts& t, const HeaderList& param
                     size_t termLen;
                     size_t end = headerEnd(stdoutBuf, termLen);
                     if (end != std::string::npos) {
-                        HeaderList hdrs;
-                        parseHeaderLines(stdoutBuf.substr(0, end), 0, hdrs);
-                        int status = 200;
-                        bool haveStatus = false;
-                        bool haveLocation = false;
                         HeaderList keep;
-                        for (auto& [n, v] : hdrs) {
-                            if (strcasecmp(n.c_str(), "status") == 0) {
-                                status = std::atoi(v.c_str());
-                                haveStatus = true;
-                                continue;
-                            }
-                            if (strcasecmp(n.c_str(), "location") == 0) {
-                                haveLocation = true;
-                            }
-                            keep.emplace_back(n, v);
-                        }
-                        if (haveLocation && !haveStatus) {
-                            status = 302;
-                        }
+                        int status = cgiHeaders(stdoutBuf.substr(0, end), keep);
                         relay.headers(status, std::move(keep));
                         headersDone = true;
                         std::string rest = stdoutBuf.substr(end + termLen);
@@ -483,7 +543,13 @@ void relayFastCGI(const Endpoint& ep, const Timeouts& t, const HeaderList& param
                     }
                 }
             } else if (type == FCGI_STDERR && len) {
-                fprintf(stderr, "fpp-frontdoor: php: %.*s\n", (int)len, data);
+                std::string msg(data, len);
+                while (!msg.empty() && (msg.back() == '\n' || msg.back() == '\r')) {
+                    msg.pop_back();
+                }
+                if (!msg.empty()) {
+                    logError(msg);
+                }
             } else if (type == FCGI_END_REQUEST) {
                 if (!headersDone) {
                     relay.fail(502, "Bad Gateway: PHP sent no headers");
@@ -512,6 +578,190 @@ void relayFastCGI(const Endpoint& ep, const Timeouts& t, const HeaderList& param
             return;
         }
     }
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// CGI
+
+void relayCgi(const std::string& program, const Timeouts& t, const HeaderList& env, std::string_view body, Relay& relay) {
+    // Everything the child needs, made before fork: after it, in a threaded
+    // process, only async-signal-safe calls until exec.
+    std::vector<std::string> envStrings;
+    for (auto& [k, v] : env) {
+        envStrings.push_back(k + "=" + v);
+    }
+    std::vector<char*> envp;
+    for (auto& e : envStrings) {
+        envp.push_back(e.data());
+    }
+    envp.push_back(nullptr);
+    std::string prog = program;
+    char* argv[] = { prog.data(), nullptr };
+    std::string dir = program.substr(0, program.rfind('/') + 1);
+    if (dir.empty()) {
+        dir = ".";
+    }
+    long maxFd = sysconf(_SC_OPEN_MAX);
+    if (maxFd < 0 || maxFd > 65536) {
+        maxFd = 65536;
+    }
+
+    int in[2], out[2], err[2];
+    if (pipe(in) != 0) {
+        relay.fail(500, "Internal Server Error: cannot run the script");
+        return;
+    }
+    if (pipe(out) != 0) {
+        close(in[0]);
+        close(in[1]);
+        relay.fail(500, "Internal Server Error: cannot run the script");
+        return;
+    }
+    if (pipe(err) != 0) {
+        close(in[0]);
+        close(in[1]);
+        close(out[0]);
+        close(out[1]);
+        relay.fail(500, "Internal Server Error: cannot run the script");
+        return;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(in[0], 0);
+        dup2(out[1], 1);
+        dup2(err[1], 2);
+        for (long fd = 3; fd < maxFd; fd++) {
+            close((int)fd);
+        }
+        if (chdir(dir.c_str()) != 0) {
+            _exit(127);
+        }
+        execve(prog.c_str(), argv, envp.data());
+        _exit(127);
+    }
+    close(in[0]);
+    close(out[1]);
+    close(err[1]);
+    if (pid < 0) {
+        close(in[1]);
+        close(out[0]);
+        close(err[0]);
+        relay.fail(500, "Internal Server Error: cannot run the script");
+        return;
+    }
+    for (int fd : { in[1], out[0], err[0] }) {
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    }
+
+    int toChild = in[1];
+    size_t written = 0;
+    if (body.empty()) {
+        close(toChild);
+        toChild = -1;
+    }
+    std::string stdoutBuf, errPending;
+    bool headersDone = false;
+    bool outOpen = true, errOpen = true;
+    bool gone = false;
+    auto deadline = Clock::now() + std::chrono::milliseconds(t.idleMs);
+    while ((outOpen || errOpen) && !gone) {
+        pollfd p[3];
+        int n = 0;
+        int outIx = -1, errIx = -1, inIx = -1;
+        if (outOpen) {
+            p[n] = { out[0], POLLIN, 0 };
+            outIx = n++;
+        }
+        if (errOpen) {
+            p[n] = { err[0], POLLIN, 0 };
+            errIx = n++;
+        }
+        if (toChild >= 0) {
+            p[n] = { toChild, POLLOUT, 0 };
+            inIx = n++;
+        }
+        int r = poll(p, n, 100);
+        relay.tick();
+        if (r < 0 && errno != EINTR) {
+            break;
+        }
+        if (r <= 0) {
+            if (Clock::now() > deadline) {
+                break;
+            }
+            continue;
+        }
+        deadline = Clock::now() + std::chrono::milliseconds(t.idleMs);
+        if (inIx >= 0 && p[inIx].revents) {
+            ssize_t w = write(toChild, body.data() + written, body.size() - written);
+            if (w > 0) {
+                written += (size_t)w;
+            }
+            if ((w < 0 && errno != EAGAIN && errno != EINTR) || written == body.size()) {
+                close(toChild); // done, or it stopped reading
+                toChild = -1;
+            }
+        }
+        if (errIx >= 0 && p[errIx].revents) {
+            char buf[4096];
+            ssize_t got = read(err[0], buf, sizeof(buf));
+            if (got > 0) {
+                logLines(errPending, buf, (size_t)got, false);
+            } else if (got == 0 || (errno != EAGAIN && errno != EINTR)) {
+                errOpen = false;
+            }
+        }
+        if (outIx >= 0 && p[outIx].revents) {
+            char buf[65536];
+            ssize_t got = read(out[0], buf, sizeof(buf));
+            if (got > 0) {
+                if (headersDone) {
+                    gone = !relay.body(buf, (size_t)got);
+                } else {
+                    stdoutBuf.append(buf, (size_t)got);
+                    size_t termLen;
+                    size_t end = headerEnd(stdoutBuf, termLen);
+                    if (end != std::string::npos) {
+                        HeaderList keep;
+                        int status = cgiHeaders(stdoutBuf.substr(0, end), keep);
+                        relay.headers(status, std::move(keep));
+                        headersDone = true;
+                        std::string rest = stdoutBuf.substr(end + termLen);
+                        stdoutBuf.clear();
+                        gone = !rest.empty() && !relay.body(rest.data(), rest.size());
+                    }
+                }
+            } else if (got == 0 || (errno != EAGAIN && errno != EINTR)) {
+                outOpen = false;
+            }
+        }
+    }
+    logLines(errPending, "", 0, true);
+    if (toChild >= 0) {
+        close(toChild);
+    }
+    close(out[0]);
+    close(err[0]);
+    bool finished = !outOpen && !errOpen;
+    if (!finished) {
+        kill(pid, SIGTERM);
+    }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    if (gone) {
+        relay.end();
+        return;
+    }
+    if (!headersDone) {
+        if (!finished) {
+            relay.fail(504, "Gateway Timeout: the script did not answer");
+        } else {
+            logError("CGI script " + program + " sent no headers");
+            relay.fail(500, "Internal Server Error: the script sent no headers");
+        }
+        return;
+    }
+    relay.end();
 }
 
 } // namespace frontdoor
