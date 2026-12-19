@@ -12,6 +12,15 @@ fi
 COMMON_PATH=$(cd "$COMMON_PATH/.." && pwd)
 
 FPPDIR=${FPPDIR:-$COMMON_PATH}
+
+# FPP's desktop app (fpp-frontdoor --desktop) runs as the user and must never
+# ask for a password: its "sudo" refuses.  The front door puts it first on the
+# PATH it hands down, but the PATH above (and a script that sets its own, as
+# ManageApacheContentPolicy.sh does) puts the real one ahead of it again.
+if [ -n "${FPP_DESKTOP}" ]; then
+    PATH="${FPPDIR}/scripts/desktop-bin:${PATH}"
+    export PATH
+fi
 FPPUSER="fpp"
 FPPGROUP="fpp"
 
@@ -524,7 +533,11 @@ duplicateHostnames() {
 # it reads the new config when it starts. Config upgrades end with this call,
 # and a non-zero status there stops upgrade_config and every later migration.
 gracefullyReloadApacheConf() {
-    if [[ "$OSTYPE" == "darwin"* ]]; then
+    if [ -n "${FPP_DESKTOP}" ]; then
+        # No Apache: the desktop app's front door reads its files again
+        # itself when they change.
+        return 0
+    elif [[ "$OSTYPE" == "darwin"* ]]; then
         # macOS
         if sudo apachectl -t >/dev/null 2>&1; then
             sudo apachectl graceful

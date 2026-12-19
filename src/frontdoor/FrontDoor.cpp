@@ -1086,6 +1086,12 @@ int main(int argc, char** argv) {
 
     auto& a = app();
     a.addListener(cfg.listen, (uint16_t)cfg.port);
+    if (desktop && !listenGiven) {
+        // And IPv6: "localhost" is ::1 first, and FPP's own pages, scripts
+        // and plugins call http://localhost/.  On the appliance Apache
+        // listens on both.
+        a.addListener("::", (uint16_t)cfg.port);
+    }
     a.setThreadNum(cfg.threads);
     // Every request comes to route(): drogon's own file serving is off.
     a.setFileTypes({});

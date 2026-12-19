@@ -176,8 +176,10 @@ bool setUpDesktop(const DesktopOptions& options, DesktopSetup& setup, std::strin
         return false;
     }
 
-    // What PHP, fppd and every script they run inherit.
+    // What PHP, fppd and every script they run inherit.  FPP_DESKTOP is how
+    // scripts/common knows to keep the refusing sudo first on the PATH.
     setenv("FPP_MEDIA_DIR", setup.media.c_str(), 1);
+    setenv("FPP_DESKTOP", "1", 1);
     std::string path = setup.tree + "/scripts/desktop-bin";
     if (const char* p = getenv("PATH")) {
         path += std::string(":") + p;
