@@ -17,14 +17,14 @@ FPPDIR=${FPPDIR:-$COMMON_PATH}
 # ask for a password: its "sudo" refuses.  The front door puts it first on the
 # PATH it hands down, but the PATH above (and a script that sets its own, as
 # ManageApacheContentPolicy.sh does) puts the real one ahead of it again.
-if [ -n "${FPP_DESKTOP}" ]; then
+if [ -n "${FPP_DESKTOP:-}" ]; then
     PATH="${FPPDIR}/scripts/desktop-bin:${PATH}"
     export PATH
 fi
 FPPUSER="fpp"
 FPPGROUP="fpp"
 
-if [ -n "${FPP_MEDIA_DIR}" ]; then
+if [ -n "${FPP_MEDIA_DIR:-}" ]; then
     # The desktop app names the user's media directory in the environment.
     MEDIADIR="${FPP_MEDIA_DIR}"
     FPPHOME=$(dirname "${MEDIADIR}")
@@ -545,7 +545,7 @@ duplicateHostnames() {
 # it reads the new config when it starts. Config upgrades end with this call,
 # and a non-zero status there stops upgrade_config and every later migration.
 gracefullyReloadApacheConf() {
-    if [ -n "${FPP_DESKTOP}" ]; then
+    if [ -n "${FPP_DESKTOP:-}" ]; then
         # No Apache: the desktop app's front door reads its files again
         # itself when they change.
         return 0
