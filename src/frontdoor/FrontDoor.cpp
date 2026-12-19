@@ -54,7 +54,7 @@ struct Config {
     std::string www = "/opt/fpp/www";
     std::string media = "/home/fpp/media";
     std::string listen = "0.0.0.0";
-    int port = 80;
+    int port = 0; // 0: the HTTPPort setting (see main)
     Endpoint php = Endpoint::parse("unix:/run/php/php8.4-fpm.sock");
     std::string fppdHost = "127.0.0.1";
     int fppdPort = 32322;
@@ -974,7 +974,7 @@ void usage(const char* argv0) {
             "  --www DIR        the UI's files (default /opt/fpp/www)\n"
             "  --media DIR      the media directory (default /home/fpp/media)\n"
             "  --listen ADDR    address to listen on (default 0.0.0.0)\n"
-            "  --port N         port to listen on (default 80)\n"
+            "  --port N         port to listen on (default: the HTTPPort setting, normally 80)\n"
             "  --php ENDPOINT   FastCGI PHP: unix:/path or host:port (default unix:/run/php/php8.4-fpm.sock)\n"
             "  --fppd HOST:PORT fppd's API (default 127.0.0.1:32322)\n"
             "  --threads N      HTTP threads (default 4)\n"
@@ -986,8 +986,9 @@ void usage(const char* argv0) {
             "  --desktop        FPP as this user's program, without Apache, systemd or root: FPP's\n"
             "                   files beside the front door, the media folder below (made if new),\n"
             "                   and its own php-fpm and fppd.  Other computers are refused unless\n"
-            "                   --allow-remote.  The port is still 80 by default; macOS lets a\n"
-            "                   user listen there only on all addresses, which is why they are.\n"
+            "                   --allow-remote.  The port is the one this media folder used last,\n"
+            "                   else 80, else 8080 and up, and is saved as HTTPPort.  macOS lets a\n"
+            "                   user listen on 80 only on all addresses, which is why they are.\n"
             "  --tree DIR       FPP's files (default: the directory above this program's)\n"
             "  --php-fpm PATH   php-fpm (default: found on the PATH or in Homebrew)\n"
             "  --no-fppd        do not run fppd (it is run some other way)\n"
@@ -1063,6 +1064,9 @@ int main(int argc, char** argv) {
     }
     if (desktop) {
         desktopOptions.media = mediaGiven ? cfg.media : "";
+        desktopOptions.port = cfg.port;
+        desktopOptions.listen = listenGiven ? cfg.listen : "0.0.0.0";
+        desktopOptions.alsoIPv6 = !listenGiven;
         DesktopSetup setup;
         std::string error;
         if (!setUpDesktop(desktopOptions, setup, error)) {
@@ -1075,6 +1079,7 @@ int main(int argc, char** argv) {
         if (!phpGiven) {
             cfg.php = Endpoint::parse("unix:" + setup.phpSocket);
         }
+        cfg.port = setup.port;
         if (!noFppd && cfg.runFppd.program.empty()) {
             cfg.runFppd.program = setup.fppd;
         }
@@ -1082,6 +1087,13 @@ int main(int argc, char** argv) {
             cfg.listen = "0.0.0.0";
         }
         fprintf(stderr, "fpp-frontdoor: desktop: FPP in %s, media in %s\n", setup.tree.c_str(), setup.media.c_str());
+        fprintf(stderr, "fpp-frontdoor: desktop: the UI is at http://localhost%s/%s%s\n",
+                cfg.port == 80 ? "" : (":" + std::to_string(cfg.port)).c_str(),
+                setup.portNote.empty() ? "" : " -- ", setup.portNote.c_str());
+    } else if (cfg.port <= 0) {
+        // Where Apache would be: the HTTPPort setting, which FPP's own calls
+        // to its API and other players' (from fppd's pings) use too.
+        cfg.port = httpPortSetting(cfg.media);
     }
     while (cfg.www.size() > 1 && cfg.www.back() == '/') {
         cfg.www.pop_back();
@@ -1092,9 +1104,8 @@ int main(int argc, char** argv) {
     auto& a = app();
     a.addListener(cfg.listen, (uint16_t)cfg.port);
     if (desktop && !listenGiven) {
-        // And IPv6: "localhost" is ::1 first, and FPP's own pages, scripts
-        // and plugins call http://localhost/.  On the appliance Apache
-        // listens on both.
+        // And IPv6: "localhost" is ::1 first in browsers.  (FPP's own calls to
+        // its API go to 127.0.0.1.)  On the appliance Apache listens on both.
         a.addListener("::", (uint16_t)cfg.port);
     }
     a.setThreadNum(cfg.threads);

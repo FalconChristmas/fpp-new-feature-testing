@@ -27,6 +27,9 @@ struct DesktopOptions {
     std::string tree;   // FPP's files; default: the directory above the front door's own
     std::string media;  // default: per OS (see defaultMediaDir())
     std::string phpFpm; // default: found on the PATH or in Homebrew
+    int port = 0;       // --port; 0: the HTTPPort setting if it is free, else 80, else 8080 and up
+    std::string listen = "0.0.0.0";
+    bool alsoIPv6 = true; // listening on [::] too, so that port must be free there as well
 };
 
 struct DesktopSetup {
@@ -35,7 +38,16 @@ struct DesktopSetup {
     std::string media;
     std::string phpSocket; // php-fpm's, for --php unix:...
     std::string fppd;      // for --run-fppd
+    int port = 80;         // the port the UI is on, and now the HTTPPort setting
+    std::string portNote;  // why it isn't the one asked for or saved, if it isn't
 };
+
+// A setting from FPP's settings file (key = "value" lines), or "" when it is
+// not there.
+std::string settingFromFile(const std::string& file, const std::string& key);
+
+// The HTTPPort setting in a media folder's settings file: the port FPP's web UI
+// is on.  80 when it is not set or not a port.
 
 // macOS: ~/Library/Application Support/FPP; elsewhere
 // ${XDG_DATA_HOME:-~/.local/share}/fpp.
@@ -43,6 +55,8 @@ std::string defaultMediaDir();
 
 // Makes the media folder, takes its single-instance lock, sets up the
 // environment and starts php-fpm.  false, with why, when FPP cannot start.
+int httpPortSetting(const std::string& media);
+
 bool setUpDesktop(const DesktopOptions& options, DesktopSetup& setup, std::string& error);
 
 // Opens the UI in the user's browser.
