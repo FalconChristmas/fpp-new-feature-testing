@@ -535,6 +535,13 @@
             "WarningGroup": "Output_Warnings"
         },
         {
+            "id": 75,
+            "Title": "Plugin Modified FPP's Files",
+            "HelpTxt": "",
+            "HelpPageType": "md",
+            "WarningGroup": "Plugin_Warnings"
+        },
+        {
             "id": 76,
             "Title": "FPPD Started in Safe Mode",
             "HelpTxt": "",
