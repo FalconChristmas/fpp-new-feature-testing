@@ -11,6 +11,7 @@ OBJECTS_fpp-frontdoor = \
 	frontdoor/Relay.o \
 	frontdoor/Policy.o \
 	frontdoor/Proxy.o \
+	frontdoor/Supervisor.o \
 	frontdoor/Upstream.o \
 	frontdoor/WsProxy.o
 

@@ -1421,6 +1421,8 @@ void usage(char* appname) {
            "  -H  --detect-hardware         - Detect Falcon hardware on SPI port\n"
            "  -C  --configure-hardware      - Configure detected Falcon hardware on SPI\n"
            "  -h, --help                    - This menu.\n"
+           "      --safe-mode               - Start without loading any plugin, as a\n"
+           "                                  supervisor does after fppd keeps crashing.\n"
            "      --log-level LEVEL         - Set the global log output level (all loggers):\n"
            "                                  \"info\", \"warn\", \"debug\", \"excess\")\n"
            "      --log-level LEVEL:logger  - Set the log level for one or more loggers.\n"
@@ -1454,6 +1456,11 @@ void usage(char* appname) {
 // background: the daemon could inherit one of those locks held by a thread it
 // doesn't have, and never apply another volume change.
 static int s_argVolume = -1;
+// --safe-mode: started by a supervisor (the desktop app's front door) after
+// fppd kept crashing.  User plugins are not loaded.  Not a setting, so it
+// lasts only for this process: a restart asked for from the UI starts fppd
+// normally again.
+static bool s_safeMode = false;
 
 int parseArguments(int argc, char** argv) {
     char* s = NULL;
@@ -1478,6 +1485,7 @@ int parseArguments(int argc, char** argv) {
             { "resume-unscheduled", required_argument, 0, 5 },
             { "help", no_argument, 0, 'h' },
             { "log-level", required_argument, 0, 2 },
+            { "safe-mode", no_argument, 0, 6 },
             { 0, 0, 0, 0 }
         };
 
@@ -1519,6 +1527,9 @@ int parseArguments(int argc, char** argv) {
             // needs (issue #2727).  The argument carries the repeat mode.
             SetSetting("resumeUnscheduled", 1);
             SetSetting("resumeRepeat", atoi(optarg));
+            break;
+        case 6: // safe-mode
+            s_safeMode = true;
             break;
         case 'v': // volume
             // Applied after daemonizing (see s_argVolume), not here.
@@ -1834,7 +1845,11 @@ int main(int argc, char* argv[]) {
     WLEDAPIResponder::INSTANCE.Initialize();
     WLEDAudioSync::INSTANCE.Initialize();
     InitializeChannelOutputs();
-    PluginManager::INSTANCE.loadUserPlugins();
+    if (s_safeMode) {
+        PluginManager::INSTANCE.startInSafeMode();
+    } else {
+        PluginManager::INSTANCE.loadUserPlugins();
+    }
 
     InitEffects();
     ChannelTester::INSTANCE.RegisterCommands();

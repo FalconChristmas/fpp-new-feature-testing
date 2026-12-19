@@ -1,0 +1,51 @@
+#pragma once
+/*
+ * This file is part of the Falcon Player (FPP) and is Copyright (C)
+ * 2013-2026 by the Falcon Player Developers.
+ *
+ * The Falcon Player (FPP) is free software, and is covered under
+ * multiple Open Source licenses.  Please see the included 'LICENSES'
+ * file for descriptions of what files are covered by each license.
+ *
+ * This source file is covered under the LGPL v2.1 as described in the
+ * included LICENSE.LGPL file.
+ */
+
+// fppd run and kept running by the front door, where nothing else does it:
+// the desktop app.  (On the appliance systemd does, and the front door is
+// started without --run-fppd.)
+//
+// fppd is restarted when it dies, after a growing pause.  When it keeps dying
+// soon after it starts, it is started in safe mode (fppd --safe-mode: no
+// plugins, and a banner naming the plugin it was loading when it died).  When
+// it keeps dying in safe mode too, it is left stopped: the UI still works
+// without it, and starting it from the UI tries again from the beginning.
+
+#include <string>
+#include <vector>
+
+namespace frontdoor {
+
+struct SupervisorConfig {
+    std::string program;           // fppd
+    std::vector<std::string> args; // after "-f", before "--safe-mode"
+};
+
+void startSupervisor(const SupervisorConfig& config);
+bool supervising();
+// Stops fppd and the supervisor, as the front door exits.
+void stopSupervisor();
+
+// The UI's Start, Stop and Restart FPPD.  They wait for fppd to be stopped
+// (a start does not wait for it to answer), so call them off the event loop.
+// A start or restart forgets earlier crashes and safe mode.
+bool fppdStart(); // false: it was running already
+void fppdStop();
+void fppdRestart();
+
+// For /server-status: "running", "running (safe mode)", "stopped",
+// "restarting", or "stopped: it kept crashing".
+std::string supervisorState();
+int fppdRestarts();
+
+} // namespace frontdoor

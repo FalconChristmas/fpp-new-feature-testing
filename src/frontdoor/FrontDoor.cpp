@@ -24,6 +24,7 @@
 #include "Policy.h"
 #include "Proxy.h"
 #include "Relay.h"
+#include "Supervisor.h"
 #include "Upstream.h"
 #include "WsProxy.h"
 
@@ -58,6 +59,7 @@ struct Config {
     int fppdPort = 32322;
     int threads = 4;
     std::string errorLog; // default: <media>/logs/apache2-error.log
+    SupervisorConfig runFppd; // program empty: fppd is someone else's (systemd's)
 };
 Config cfg;
 
@@ -769,6 +771,10 @@ void serverStatus(const HttpRequestPtr& req, std::function<void(const HttpRespon
         { "PHP", cfg.php.describe() },
         { "fppd", cfg.fppdHost + ":" + std::to_string(cfg.fppdPort) },
     };
+    if (supervising()) {
+        rows.push_back({ "fppd State", supervisorState() });
+        rows.push_back({ "fppd Restarts", std::to_string(fppdRestarts()) });
+    }
     auto r = HttpResponse::newHttpResponse();
     std::string body;
     if (req->query().find("auto") != std::string::npos) {
@@ -836,6 +842,38 @@ void route(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)
         cb(r);
         return;
     }
+    }
+
+    // When the front door runs fppd (--run-fppd), it starts and stops it; PHP
+    // would ask systemd or launchd, which do not.  A quick restart is fppd
+    // restarting itself, which PHP asks it for as before.
+    if (supervising() && (req->method() == Get || req->method() == Post) && startsWith(decoded, "/api/system/fppd/")) {
+        std::string what = decoded.substr(strlen("/api/system/fppd/"));
+        bool quick = false;
+        for (auto& [k, v] : req->getParameters()) {
+            if (k == "quick") {
+                std::string q = lower(v);
+                quick = q == "1" || q == "true" || q == "on" || q == "yes";
+            }
+        }
+        if (what == "start" || what == "stop" || (what == "restart" && !quick)) {
+            startWorker(cb, extras, [what, cb, extras]() {
+                std::string result = "OK";
+                if (what == "start") {
+                    result = fppdStart() ? "OK" : "Already Running";
+                } else if (what == "stop") {
+                    fppdStop();
+                } else {
+                    fppdRestart();
+                }
+                auto r = HttpResponse::newHttpResponse();
+                r->setContentTypeString("application/json");
+                r->setBody("{\"status\":\"" + result + "\"}");
+                r->addHeader("Cache-Control", "max-age=0");
+                cb(withHeaders(r, extras));
+            });
+            return;
+        }
     }
 
     // Files anyone with the file API can write (linked in from the media
@@ -934,7 +972,10 @@ void usage(const char* argv0) {
             "  --php ENDPOINT   FastCGI PHP: unix:/path or host:port (default unix:/run/php/php8.4-fpm.sock)\n"
             "  --fppd HOST:PORT fppd's API (default 127.0.0.1:32322)\n"
             "  --threads N      HTTP threads (default 4)\n"
-            "  --error-log FILE PHP's messages (default MEDIA/logs/apache2-error.log, where Apache puts them)\n",
+            "  --error-log FILE PHP's messages (default MEDIA/logs/apache2-error.log, where Apache puts them)\n"
+            "  --run-fppd PATH  start fppd (PATH) and keep it running, as the desktop app does; the\n"
+            "                   UI's Start/Stop/Restart FPPD then come here\n"
+            "  --fppd-arg ARG   an argument for that fppd (repeat for more)\n",
             argv0);
 }
 
@@ -968,6 +1009,10 @@ int main(int argc, char** argv) {
             cfg.threads = std::atoi(next().c_str());
         } else if (a == "--error-log") {
             cfg.errorLog = next();
+        } else if (a == "--run-fppd") {
+            cfg.runFppd.program = next();
+        } else if (a == "--fppd-arg") {
+            cfg.runFppd.args.push_back(next());
         } else {
             usage(argv[0]);
             return a == "--help" || a == "-h" ? 0 : 2;
@@ -1004,6 +1049,11 @@ int main(int argc, char** argv) {
     a.setLogLevel(trantor::Logger::kWarn);
     fprintf(stderr, "fpp-frontdoor: serving %s on %s:%d, PHP at %s, fppd at %s:%d\n", cfg.www.c_str(), cfg.listen.c_str(),
             cfg.port, cfg.php.describe().c_str(), cfg.fppdHost.c_str(), cfg.fppdPort);
+    if (!cfg.runFppd.program.empty()) {
+        startSupervisor(cfg.runFppd);
+    }
     a.run();
+    // drogon quits on SIGTERM and SIGINT; fppd goes with the front door.
+    stopSupervisor();
     return 0;
 }

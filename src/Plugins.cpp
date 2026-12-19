@@ -653,8 +653,50 @@ bool PluginManager::awaitingReinstallAfterOS(const std::string& dirName) {
     return false;
 }
 
+// While a plugin loads, its name is in this file, and a crash during the load
+// leaves it there.  A supervisor that restarts a crash-looping fppd in safe
+// mode (the desktop app's front door) gets the name into the safe-mode banner
+// through it: see startInSafeMode().  It is removed after every load, so a
+// name in it always means fppd died loading that plugin.
+static std::string loadingPluginFile() {
+    return FPP_DIR_MEDIA("/tmp/fppd-loading-plugin");
+}
+
+namespace {
+class LoadingPluginMark {
+public:
+    explicit LoadingPluginMark(const std::string& name) {
+        PutFileContents(loadingPluginFile(), name);
+    }
+    ~LoadingPluginMark() {
+        unlink(loadingPluginFile().c_str());
+    }
+};
+}
+
+// The banner stays for the life of this process: only a restart (which the
+// UI's Restart FPPD does, and which starts fppd normally) can load plugins.
+void PluginManager::startInSafeMode() {
+    std::string name;
+    if (FileExists(loadingPluginFile())) {
+        name = GetFileContents(loadingPluginFile());
+        while (!name.empty() && (name.back() == '\n' || name.back() == '\r')) {
+            name.pop_back();
+        }
+        unlink(loadingPluginFile().c_str());
+    }
+    std::string msg = "FPPD kept crashing, so it was started in safe mode with no plugins loaded.";
+    if (!name.empty()) {
+        msg += " It was loading the plugin " + name + " when it last crashed.";
+    }
+    msg += " Update or uninstall the plugin at fault, then restart FPPD.";
+    LogWarn(VB_PLUGIN, "Safe mode: not loading any plugin%s\n", name.empty() ? "" : (" (fppd last died loading " + name + ")").c_str());
+    WarningHolder::AddWarning(76, msg);
+}
+
 FPPPlugins::Plugin* PluginManager::loadUserPlugin(const std::string& name, bool explicitLoad) {
     LogDebug(VB_PLUGIN, "Found Plugin: (%s)\n", name.c_str());
+    LoadingPluginMark loading(name);
     // Covers the whole load, so it catches both the commands FPP registers from
     // the plugin's descriptions.json below and the ones a C++ plugin registers
     // from its own constructor, which runs inside loadSHLIBPlugin().

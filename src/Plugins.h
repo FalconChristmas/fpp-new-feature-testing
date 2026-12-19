@@ -28,6 +28,9 @@ public:
     ~PluginManager();
     void init(void);
     void loadUserPlugins();
+    // Instead of loadUserPlugins(), for fppd --safe-mode: loads nothing and
+    // says why, naming the plugin fppd was loading when it last died.
+    void startInSafeMode();
     void Cleanup();
 
     bool hasPlugins();

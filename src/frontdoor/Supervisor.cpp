@@ -1,0 +1,306 @@
+/*
+ * This file is part of the Falcon Player (FPP) and is Copyright (C)
+ * 2013-2026 by the Falcon Player Developers.
+ *
+ * The Falcon Player (FPP) is free software, and is covered under
+ * multiple Open Source licenses.  Please see the included 'LICENSES'
+ * file for descriptions of what files are covered by each license.
+ *
+ * This source file is covered under the LGPL v2.1 as described in the
+ * included LICENSE.LGPL file.
+ */
+
+#include "Supervisor.h"
+
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#endif
+
+#include <chrono>
+#include <condition_variable>
+#include <csignal>
+#include <cstdio>
+#include <cerrno>
+#include <cstring>
+#include <mutex>
+#include <thread>
+
+namespace frontdoor {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+// fppd is crash-looping when this many runs in a row each died within
+// STABLE_RUN of starting.  (Its systemd unit gives up after 5 starts in 200 s;
+// counting runs rather than a window also catches an fppd that takes long to
+// start and die, as on a slow board.)
+constexpr int LOOP_CRASHES = 5;
+constexpr auto STABLE_RUN = std::chrono::seconds(60);
+constexpr int MAX_PAUSE_SECONDS = 30;
+// How long a stop waits for fppd to finish before it is killed.
+constexpr auto STOP_WAIT = std::chrono::seconds(20);
+
+struct State {
+    SupervisorConfig config;
+    bool active = false;
+    bool quit = false;
+    bool wanted = true;  // fppd should be running
+    bool gaveUp = false; // it kept crashing in safe mode
+    bool safeMode = false;
+    int safeCrashes = 0;
+    int restarts = 0;
+    int crashes = 0; // runs in a row that died soon after starting
+    Clock::time_point nextStart{};
+    pid_t pid = 0;
+    // Bumped each time a process ends, so a stop can wait for its own.
+    unsigned long ended = 0;
+    std::thread thread;
+};
+
+std::mutex lock;
+std::condition_variable changed;
+State state;
+
+void say(const std::string& message) {
+    fprintf(stderr, "fpp-frontdoor: %s\n", message.c_str());
+}
+
+// Everything the child needs is built before fork(): after it, in a process
+// with other threads, only async-signal-safe calls are allowed.
+pid_t spawn(bool safe) {
+    std::vector<std::string> args;
+    args.push_back(state.config.program);
+    // In the foreground, always: a daemonizing fppd would look like one that
+    // exited at once.
+    args.push_back("-f");
+    for (auto& a : state.config.args) {
+        args.push_back(a);
+    }
+    if (safe) {
+        args.push_back("--safe-mode");
+    }
+    std::vector<char*> argv;
+    for (auto& a : args) {
+        argv.push_back(const_cast<char*>(a.c_str()));
+    }
+    argv.push_back(nullptr);
+    long maxFd = sysconf(_SC_OPEN_MAX);
+    if (maxFd < 0 || maxFd > 65536) {
+        maxFd = 65536;
+    }
+#if defined(__linux__)
+    pid_t parent = getpid();
+#endif
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        // Its own process group: a Ctrl-C meant for the front door in a
+        // terminal does not reach it; the front door stops it as it exits.
+        setpgid(0, 0);
+#if defined(__linux__)
+        // And it goes with the front door if that is killed outright.
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() != parent) {
+            _exit(127);
+        }
+#endif
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, nullptr);
+        for (int s : { SIGPIPE, SIGINT, SIGTERM, SIGHUP, SIGCHLD }) {
+            signal(s, SIG_DFL);
+        }
+        // Not the front door's listening sockets or connections.
+        for (long fd = 3; fd < maxFd; ++fd) {
+            close((int)fd);
+        }
+        execv(argv[0], argv.data());
+        _exit(127);
+    }
+    return pid;
+}
+
+int pauseSeconds(int crashes) {
+    int s = 1;
+    for (int i = 1; i < crashes && s < MAX_PAUSE_SECONDS; ++i) {
+        s *= 2;
+    }
+    return s < MAX_PAUSE_SECONDS ? s : MAX_PAUSE_SECONDS;
+}
+
+// Decides what comes after a process that ended.  Holds the lock.
+void ended(int st, Clock::time_point started) {
+    auto now = Clock::now();
+    ++state.ended;
+    state.pid = 0;
+    bool crashed = !(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    if (WIFEXITED(st)) {
+        say("fppd exited with status " + std::to_string(WEXITSTATUS(st)));
+    } else if (WIFSIGNALED(st)) {
+        say("fppd was ended by signal " + std::to_string(WTERMSIG(st)));
+    }
+    if (!state.wanted || state.quit) {
+        return;
+    }
+    if (!crashed) {
+        // It was asked to quit (fpp -q, or the 'q' command): stay stopped
+        // until the UI starts it again.
+        state.wanted = false;
+        return;
+    }
+    ++state.restarts;
+    if (now - started >= STABLE_RUN) {
+        // Not a crash loop: start over, plugins included.
+        state.crashes = 0;
+        state.safeMode = false;
+        state.safeCrashes = 0;
+    }
+    ++state.crashes;
+    if (state.safeMode) {
+        if (++state.safeCrashes >= LOOP_CRASHES) {
+            say("fppd keeps crashing in safe mode too: leaving it stopped until it is started from the UI");
+            state.gaveUp = true;
+            state.wanted = false;
+            return;
+        }
+        state.nextStart = now + std::chrono::seconds(pauseSeconds(state.safeCrashes));
+        return;
+    }
+    if (state.crashes >= LOOP_CRASHES) {
+        say("fppd keeps crashing: starting it in safe mode, without plugins");
+        state.safeMode = true;
+        state.safeCrashes = 0;
+        state.nextStart = now;
+        return;
+    }
+    state.nextStart = now + std::chrono::seconds(pauseSeconds(state.crashes));
+}
+
+void run() {
+    std::unique_lock<std::mutex> l(lock);
+    while (!state.quit) {
+        if (!state.wanted || state.pid != 0) {
+            changed.wait(l);
+            continue;
+        }
+        if (Clock::now() < state.nextStart) {
+            changed.wait_until(l, state.nextStart);
+            continue;
+        }
+        bool safe = state.safeMode;
+        pid_t pid = spawn(safe);
+        if (pid < 0) {
+            say(std::string("could not start fppd: ") + strerror(errno));
+            state.nextStart = Clock::now() + std::chrono::seconds(MAX_PAUSE_SECONDS);
+            continue;
+        }
+        state.pid = pid;
+        say(std::string(safe ? "started fppd in safe mode" : "started fppd") + " (pid " + std::to_string(pid) + ")");
+        auto started = Clock::now();
+        changed.notify_all();
+        l.unlock();
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+        }
+        l.lock();
+        ended(st, started);
+        changed.notify_all();
+    }
+}
+
+// Ends the running fppd and waits for it.  Holds the lock (through l).
+void stopLocked(std::unique_lock<std::mutex>& l) {
+    state.wanted = false;
+    if (state.pid == 0) {
+        return;
+    }
+    pid_t pid = state.pid;
+    unsigned long was = state.ended;
+    // SIGCONT too: a stopped (SIGSTOP) fppd cannot act on SIGTERM.
+    kill(pid, SIGCONT);
+    kill(pid, SIGTERM);
+    if (!changed.wait_for(l, STOP_WAIT, [&] { return state.ended != was; })) {
+        say("fppd did not stop within " + std::to_string(std::chrono::seconds(STOP_WAIT).count()) + " seconds: killing it");
+        kill(pid, SIGKILL);
+        changed.wait(l, [&] { return state.ended != was; });
+    }
+}
+
+void startLocked() {
+    state.wanted = true;
+    state.gaveUp = false;
+    state.safeMode = false;
+    state.safeCrashes = 0;
+    state.crashes = 0;
+    state.nextStart = Clock::now();
+    changed.notify_all();
+}
+
+} // namespace
+
+void startSupervisor(const SupervisorConfig& config) {
+    std::lock_guard<std::mutex> l(lock);
+    state.config = config;
+    state.active = true;
+    state.thread = std::thread(run);
+}
+
+bool supervising() {
+    std::lock_guard<std::mutex> l(lock);
+    return state.active;
+}
+
+void stopSupervisor() {
+    std::unique_lock<std::mutex> l(lock);
+    if (!state.active) {
+        return;
+    }
+    stopLocked(l);
+    state.quit = true;
+    changed.notify_all();
+    l.unlock();
+    state.thread.join();
+}
+
+bool fppdStart() {
+    std::lock_guard<std::mutex> l(lock);
+    if (state.pid != 0) {
+        return false;
+    }
+    startLocked();
+    return true;
+}
+
+void fppdStop() {
+    std::unique_lock<std::mutex> l(lock);
+    stopLocked(l);
+    state.nextStart = Clock::now();
+}
+
+void fppdRestart() {
+    std::unique_lock<std::mutex> l(lock);
+    stopLocked(l);
+    startLocked();
+}
+
+std::string supervisorState() {
+    std::lock_guard<std::mutex> l(lock);
+    if (state.pid != 0) {
+        return state.safeMode ? "running (safe mode)" : "running";
+    }
+    if (state.gaveUp) {
+        return "stopped: it kept crashing";
+    }
+    return state.wanted ? "restarting" : "stopped";
+}
+
+int fppdRestarts() {
+    std::lock_guard<std::mutex> l(lock);
+    return state.restarts;
+}
+
+} // namespace frontdoor
