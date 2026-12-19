@@ -584,6 +584,11 @@ void serveFromWww(const HttpRequestPtr& req, std::function<void(const HttpRespon
         return;
     }
     std::string fs = cfg.www + urlPath;
+    // www/virtualdisplay_assets is a link to /home/fpp/media/... in git,
+    // which only the appliance has: the folder is the media folder's.
+    if (urlPath == "/virtualdisplay_assets" || startsWith(urlPath, "/virtualdisplay_assets/")) {
+        fs = cfg.media + urlPath;
+    }
     struct stat st;
     if (isDir(fs)) {
         if (urlPath.empty() || urlPath.back() != '/') {
