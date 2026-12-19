@@ -19,12 +19,14 @@
 #include <sys/prctl.h>
 #endif
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cerrno>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -69,8 +71,6 @@ void say(const std::string& message) {
     fprintf(stderr, "fpp-frontdoor: %s\n", message.c_str());
 }
 
-// Everything the child needs is built before fork(): after it, in a process
-// with other threads, only async-signal-safe calls are allowed.
 pid_t spawn(bool safe) {
     std::vector<std::string> args;
     args.push_back(state.config.program);
@@ -83,6 +83,14 @@ pid_t spawn(bool safe) {
     if (safe) {
         args.push_back("--safe-mode");
     }
+    return spawnChild(args);
+}
+
+} // namespace
+
+// Everything the child needs is built before fork(): after it, in a process
+// with other threads, only async-signal-safe calls are allowed.
+pid_t spawnChild(const std::vector<std::string>& args) {
     std::vector<char*> argv;
     for (auto& a : args) {
         argv.push_back(const_cast<char*>(a.c_str()));
@@ -123,6 +131,8 @@ pid_t spawn(bool safe) {
     }
     return pid;
 }
+
+namespace {
 
 int pauseSeconds(int crashes) {
     int s = 1;
@@ -254,16 +264,87 @@ bool supervising() {
     return state.active;
 }
 
+namespace {
+struct Helper {
+    std::string name;
+    std::vector<std::string> args;
+    pid_t pid = 0;
+    std::thread thread;
+};
+std::vector<std::unique_ptr<Helper>> helpers;
+bool helpersQuit = false;
+
+void runHelper(Helper* h) {
+    std::unique_lock<std::mutex> l(lock);
+    int pause = 1;
+    while (!helpersQuit) {
+        pid_t pid = spawnChild(h->args);
+        if (pid < 0) {
+            say("could not start " + h->name + ": " + strerror(errno));
+        } else {
+            h->pid = pid;
+            say("started " + h->name + " (pid " + std::to_string(pid) + ")");
+            auto started = Clock::now();
+            l.unlock();
+            int st = 0;
+            while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+            }
+            l.lock();
+            h->pid = 0;
+            changed.notify_all();
+            if (helpersQuit) {
+                break;
+            }
+            say(h->name + (WIFSIGNALED(st) ? " was ended by signal " + std::to_string(WTERMSIG(st)) : " exited with status " + std::to_string(WEXITSTATUS(st))));
+            if (Clock::now() - started >= STABLE_RUN) {
+                pause = 1;
+            }
+        }
+        changed.wait_for(l, std::chrono::seconds(pause), [] { return helpersQuit; });
+        pause = std::min(pause * 2, MAX_PAUSE_SECONDS);
+    }
+}
+} // namespace
+
+void startHelper(const std::string& name, const std::vector<std::string>& args) {
+    std::lock_guard<std::mutex> l(lock);
+    auto h = std::make_unique<Helper>();
+    h->name = name;
+    h->args = args;
+    Helper* raw = h.get();
+    helpers.push_back(std::move(h));
+    raw->thread = std::thread(runHelper, raw);
+}
+
 void stopSupervisor() {
     std::unique_lock<std::mutex> l(lock);
-    if (!state.active) {
-        return;
+    if (state.active) {
+        stopLocked(l);
+        state.quit = true;
+        changed.notify_all();
+        l.unlock();
+        state.thread.join();
+        l.lock();
     }
-    stopLocked(l);
-    state.quit = true;
+    helpersQuit = true;
     changed.notify_all();
+    for (auto& h : helpers) {
+        if (h->pid != 0) {
+            kill(h->pid, SIGTERM);
+        }
+    }
+    auto deadline = Clock::now() + STOP_WAIT;
+    for (auto& h : helpers) {
+        if (!changed.wait_until(l, deadline, [&] { return h->pid == 0; })) {
+            say(h->name + " did not stop: killing it");
+            kill(h->pid, SIGKILL);
+            changed.wait(l, [&] { return h->pid == 0; });
+        }
+    }
     l.unlock();
-    state.thread.join();
+    for (auto& h : helpers) {
+        h->thread.join();
+    }
 }
 
 bool fppdStart() {

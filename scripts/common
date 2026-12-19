@@ -15,7 +15,11 @@ FPPDIR=${FPPDIR:-$COMMON_PATH}
 FPPUSER="fpp"
 FPPGROUP="fpp"
 
-if [ -f "${FPPDIR}/www/media_root.txt" ]; then
+if [ -n "${FPP_MEDIA_DIR}" ]; then
+    # The desktop app names the user's media directory in the environment.
+    MEDIADIR="${FPP_MEDIA_DIR}"
+    FPPHOME=$(dirname "${MEDIADIR}")
+elif [ -f "${FPPDIR}/www/media_root.txt" ]; then
     MEDIADIR=$(cat "${FPPDIR}/www/media_root.txt")
     FPPHOME=$(dirname ${MEDIADIR})
 else

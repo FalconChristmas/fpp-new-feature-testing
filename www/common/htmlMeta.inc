@@ -10,7 +10,10 @@
 $_fpp_themeOverride = '';
 $_fpp_mediaDir = '';
 $_fpp_mediaRootFile = __DIR__ . '/../media_root.txt';
-if (file_exists($_fpp_mediaRootFile)) {
+if (getenv('FPP_MEDIA_DIR') !== false && getenv('FPP_MEDIA_DIR') !== '') {
+  // The desktop app's media directory (see config.php).
+  $_fpp_mediaDir = trim(getenv('FPP_MEDIA_DIR'));
+} elseif (file_exists($_fpp_mediaRootFile)) {
   $_fpp_mediaDir = trim(file_get_contents($_fpp_mediaRootFile));
 } elseif (is_dir('/home/fpp/media')) {
   $_fpp_mediaDir = '/home/fpp/media';

@@ -1,0 +1,10 @@
+#!/bin/sh
+#
+# FPP's desktop app runs as the user and never asks for a password.  Its front
+# door (fpp-frontdoor --desktop) puts this directory first on the PATH of PHP,
+# fppd and the scripts they run, so a "sudo" left in code written for the
+# appliance fails at once, instead of raising an authorization prompt on the
+# user's screen (and doing to their computer what was meant for a player).
+
+echo "sudo is not available in FPP's desktop app: sudo $*" >&2
+exit 1

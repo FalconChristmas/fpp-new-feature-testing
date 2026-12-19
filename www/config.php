@@ -15,7 +15,15 @@ $fppRfsVersion = "Unknown";
 $mediaDirectorySource = "";
 $mediaRootRaw = null;
 $mediaDirectoryMkdirError = "";
-if (file_exists(__DIR__ . "/media_root.txt")) {
+if (getenv("FPP_MEDIA_DIR") !== false && getenv("FPP_MEDIA_DIR") !== "") {
+    // The desktop app keeps FPP itself read-only in its bundle and names each
+    // user's media directory in the environment instead (its front door
+    // passes it to PHP, fppd and the scripts).
+    $mediaDirectorySource = "It is set by the FPP_MEDIA_DIR environment variable";
+    $mediaRootRaw = getenv("FPP_MEDIA_DIR");
+    $mediaDirectory = trim($mediaRootRaw);
+    $fppHome = dirname($mediaDirectory);
+} else if (file_exists(__DIR__ . "/media_root.txt")) {
     $mediaDirectorySource = "It is set by " . __DIR__ . "/media_root.txt";
     $mediaRootRaw = @file_get_contents(__DIR__ . "/media_root.txt");
     $mediaDirectory = trim((string) $mediaRootRaw);

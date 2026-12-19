@@ -79,6 +79,13 @@ std::string getFPPDDir(const std::string& path) {
 std::string getFPPMediaDir(const std::string& path) {
     std::string& FPP_MEDIA_DIR = FPPMediaDir();
     if (FPP_MEDIA_DIR == "") {
+        // The desktop app keeps FPP itself read-only in its bundle and names
+        // each user's media directory in the environment instead.
+        const char* fromEnv = getenv("FPP_MEDIA_DIR");
+        if (fromEnv && fromEnv[0] == '/') {
+            FPP_MEDIA_DIR = fromEnv;
+            return FPP_MEDIA_DIR + path;
+        }
         std::string filename = getFPPDDir("/www/media_root.txt");
         std::string fc = "";
         if (FileExists(filename)) {

@@ -21,6 +21,8 @@
 // it keeps dying in safe mode too, it is left stopped: the UI still works
 // without it, and starting it from the UI tries again from the beginning.
 
+#include <sys/types.h>
+
 #include <string>
 #include <vector>
 
@@ -47,5 +49,15 @@ void fppdRestart();
 // "restarting", or "stopped: it kept crashing".
 std::string supervisorState();
 int fppdRestarts();
+
+// Starts a program as the front door's child: its own process group, the
+// signal defaults, none of the front door's file descriptors, and on Linux
+// ended if the front door is killed.  args[0] is the program.  -1 on failure.
+pid_t spawnChild(const std::vector<std::string>& args);
+
+// A helper the front door needs and runs itself on the desktop (php-fpm):
+// started now, started again 1 to 30 s after each time it exits, and stopped
+// (SIGTERM, then SIGKILL) by stopSupervisor().
+void startHelper(const std::string& name, const std::vector<std::string>& args);
 
 } // namespace frontdoor

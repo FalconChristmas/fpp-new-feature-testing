@@ -16,7 +16,10 @@ OUTPUT_ZIP=$2
 # Where FPP and its media live, found the way scripts/common finds them, so a
 # tree outside /opt/fpp (macOS, a development checkout) reports its own files.
 FPPDIR=$(cd "$(dirname "$0")/.." && pwd)
-if [ -f "$FPPDIR/www/media_root.txt" ]; then
+if [ -n "$FPP_MEDIA_DIR" ]; then
+    # The desktop app names the user's media directory in the environment.
+    MEDIADIR=$FPP_MEDIA_DIR
+elif [ -f "$FPPDIR/www/media_root.txt" ]; then
     MEDIADIR=$(cat "$FPPDIR/www/media_root.txt")
 fi
 MEDIADIR=${MEDIADIR:-/home/fpp/media}

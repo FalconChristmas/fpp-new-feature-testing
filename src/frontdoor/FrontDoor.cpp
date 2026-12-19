@@ -21,6 +21,7 @@
 // Not yet here (Apache still does them): directory listings.
 
 #include "Compress.h"
+#include "Desktop.h"
 #include "Policy.h"
 #include "Proxy.h"
 #include "Relay.h"
@@ -975,13 +976,35 @@ void usage(const char* argv0) {
             "  --error-log FILE PHP's messages (default MEDIA/logs/apache2-error.log, where Apache puts them)\n"
             "  --run-fppd PATH  start fppd (PATH) and keep it running, as the desktop app does; the\n"
             "                   UI's Start/Stop/Restart FPPD then come here\n"
-            "  --fppd-arg ARG   an argument for that fppd (repeat for more)\n",
+            "  --fppd-arg ARG   an argument for that fppd (repeat for more)\n"
+            "\n"
+            "  --desktop        FPP as this user's program, without Apache, systemd or root: FPP's\n"
+            "                   files beside the front door, the media folder below (made if new),\n"
+            "                   and its own php-fpm and fppd.  Other computers are refused unless\n"
+            "                   --allow-remote.  The port is still 80 by default; macOS lets a\n"
+            "                   user listen there only on all addresses, which is why they are.\n"
+            "  --tree DIR       FPP's files (default: the directory above this program's)\n"
+            "  --php-fpm PATH   php-fpm (default: found on the PATH or in Homebrew)\n"
+            "  --no-fppd        do not run fppd (it is run some other way)\n"
+            "  --allow-remote   answer other computers too\n"
+            "  --open           open the UI in the browser once listening\n"
+            "  (with --desktop, --media defaults to " "~/Library/Application Support/FPP on macOS, else\n"
+            "   $XDG_DATA_HOME/fpp)\n",
             argv0);
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
+    bool desktop = false;
+    bool noFppd = false;
+    bool allowRemote = false;
+    bool openUi = false;
+    bool mediaGiven = false;
+    bool phpGiven = false;
+    bool listenGiven = false;
+    DesktopOptions desktopOptions;
+    desktopOptions.argv0 = argv[0];
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&]() -> std::string {
@@ -995,12 +1018,15 @@ int main(int argc, char** argv) {
             cfg.www = next();
         } else if (a == "--media") {
             cfg.media = next();
+            mediaGiven = true;
         } else if (a == "--listen") {
             cfg.listen = next();
+            listenGiven = true;
         } else if (a == "--port") {
             cfg.port = std::atoi(next().c_str());
         } else if (a == "--php") {
             cfg.php = Endpoint::parse(next());
+            phpGiven = true;
         } else if (a == "--fppd") {
             Endpoint e = Endpoint::parse(next());
             cfg.fppdHost = e.host;
@@ -1013,10 +1039,44 @@ int main(int argc, char** argv) {
             cfg.runFppd.program = next();
         } else if (a == "--fppd-arg") {
             cfg.runFppd.args.push_back(next());
+        } else if (a == "--desktop") {
+            desktop = true;
+        } else if (a == "--tree") {
+            desktopOptions.tree = next();
+        } else if (a == "--php-fpm") {
+            desktopOptions.phpFpm = next();
+        } else if (a == "--no-fppd") {
+            noFppd = true;
+        } else if (a == "--allow-remote") {
+            allowRemote = true;
+        } else if (a == "--open") {
+            openUi = true;
         } else {
             usage(argv[0]);
             return a == "--help" || a == "-h" ? 0 : 2;
         }
+    }
+    if (desktop) {
+        desktopOptions.media = mediaGiven ? cfg.media : "";
+        DesktopSetup setup;
+        std::string error;
+        if (!setUpDesktop(desktopOptions, setup, error)) {
+            fprintf(stderr, "fpp-frontdoor: %s\n", error.c_str());
+            stopSupervisor();
+            return 1;
+        }
+        cfg.www = setup.www;
+        cfg.media = setup.media;
+        if (!phpGiven) {
+            cfg.php = Endpoint::parse("unix:" + setup.phpSocket);
+        }
+        if (!noFppd && cfg.runFppd.program.empty()) {
+            cfg.runFppd.program = setup.fppd;
+        }
+        if (!listenGiven) {
+            cfg.listen = "0.0.0.0";
+        }
+        fprintf(stderr, "fpp-frontdoor: desktop: FPP in %s, media in %s\n", setup.tree.c_str(), setup.media.c_str());
     }
     while (cfg.www.size() > 1 && cfg.www.back() == '/') {
         cfg.www.pop_back();
@@ -1049,8 +1109,28 @@ int main(int argc, char** argv) {
     a.setLogLevel(trantor::Logger::kWarn);
     fprintf(stderr, "fpp-frontdoor: serving %s on %s:%d, PHP at %s, fppd at %s:%d\n", cfg.www.c_str(), cfg.listen.c_str(),
             cfg.port, cfg.php.describe().c_str(), cfg.fppdHost.c_str(), cfg.fppdPort);
+    if (desktop && !allowRemote) {
+        // Listening on every address (see --desktop), but a laptop on a
+        // public network is not a player on a show LAN: only this computer.
+        a.registerSyncAdvice([](const HttpRequestPtr& req) -> HttpResponsePtr {
+            std::string peer = req->getPeerAddr().toIp();
+            if (startsWith(peer, "127.") || peer == "::1" || startsWith(peer, "::ffff:127.")) {
+                return nullptr;
+            }
+            auto r = HttpResponse::newHttpResponse();
+            r->setStatusCode(k403Forbidden);
+            r->setContentTypeString("text/plain; charset=utf-8");
+            r->setBody("This FPP answers only the computer it runs on.\n");
+            return r;
+        });
+    }
     if (!cfg.runFppd.program.empty()) {
         startSupervisor(cfg.runFppd);
+    }
+    if (openUi) {
+        a.getLoop()->runAfter(0.5, []() {
+            openBrowser("http://localhost" + (cfg.port == 80 ? std::string() : ":" + std::to_string(cfg.port)) + "/");
+        });
     }
     a.run();
     // drogon quits on SIGTERM and SIGINT; fppd goes with the front door.
