@@ -232,7 +232,13 @@ bool setUpDesktop(const DesktopOptions& options, DesktopSetup& setup, std::strin
           << "php_value[upload_tmp_dir] = " << quoted(setup.media + "/upload") << "\n"
           << "php_value[default_socket_timeout] = 900\n"
           << "php_value[short_open_tag] = On\n"
-          << "php_value[output_buffering] = 1024\n";
+          << "php_value[output_buffering] = 1024\n"
+          // As the appliance's php.ini-production has them.  A development
+          // php.ini (Homebrew's) prints warnings into the page, where one
+          // inside a <script> stops the page's JavaScript.
+          << "php_admin_flag[display_errors] = off\n"
+          << "php_admin_flag[display_startup_errors] = off\n"
+          << "php_admin_flag[log_errors] = on\n";
         if (!f) {
             error = "could not write " + conf;
             return false;
