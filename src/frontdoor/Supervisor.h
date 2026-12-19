@@ -55,6 +55,16 @@ int fppdRestarts();
 // ended if the front door is killed.  args[0] is the program.  -1 on failure.
 pid_t spawnChild(const std::vector<std::string>& args);
 
+// The desktop app keeps a record of each child it starts, in dir: a file
+// named for its pid holding its program's path.  A front door that is killed
+// leaves its children running on macOS, which has no PDEATHSIG: an fppd that
+// keeps fppd's ports, a php-fpm that keeps its socket.  The next front door
+// for that media folder, which holds the folder's lock and so knows the one
+// before it is gone, calls this before it starts anything: it ends each
+// recorded process (its whole process group) that is still running the
+// recorded program, then records its own children there.
+void takeOverChildRecords(const std::string& dir);
+
 // A helper the front door needs and runs itself on the desktop (php-fpm):
 // started now, started again 1 to 30 s after each time it exits, and stopped
 // (SIGTERM, then SIGKILL) by stopSupervisor().

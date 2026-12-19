@@ -176,6 +176,15 @@ bool setUpDesktop(const DesktopOptions& options, DesktopSetup& setup, std::strin
         return false;
     }
 
+    // A front door for this folder that was killed may have left its fppd
+    // and php-fpm running.  Before anything of ours is started.
+    std::string run = setup.media + "/tmp/frontdoor";
+    if (!makeDirs(run)) {
+        error = "could not make " + run + ": " + strerror(errno);
+        return false;
+    }
+    takeOverChildRecords(run + "/children");
+
     // What PHP, fppd and every script they run inherit.  FPP_DESKTOP is how
     // scripts/common knows to keep the refusing sudo first on the PATH.
     setenv("FPP_MEDIA_DIR", setup.media.c_str(), 1);
@@ -190,11 +199,6 @@ bool setUpDesktop(const DesktopOptions& options, DesktopSetup& setup, std::strin
     std::string phpFpm = options.phpFpm.empty() ? findPhpFpm() : options.phpFpm;
     if (phpFpm.empty() || !isExecutable(phpFpm)) {
         error = "php-fpm was not found (give it with --php-fpm)";
-        return false;
-    }
-    std::string run = setup.media + "/tmp/frontdoor";
-    if (!makeDirs(run)) {
-        error = "could not make " + run + ": " + strerror(errno);
         return false;
     }
     setup.phpSocket = run + "/php-fpm.sock";

@@ -18,6 +18,14 @@
 #if defined(__linux__)
 #include <sys/prctl.h>
 #endif
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
+#include <dirent.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <climits>
+#include <cstdlib>
 
 #include <algorithm>
 #include <chrono>
@@ -71,6 +79,67 @@ void say(const std::string& message) {
     fprintf(stderr, "fpp-frontdoor: %s\n", message.c_str());
 }
 
+// takeOverChildRecords(): where the children are recorded, "" for nowhere.
+std::string recordDir;
+
+std::string realPath(const std::string& path) {
+    char buf[PATH_MAX];
+    return realpath(path.c_str(), buf) ? std::string(buf) : path;
+}
+
+// The program a process runs, or "" if it is gone or can't be seen.
+std::string programOf(pid_t pid) {
+#if defined(__APPLE__)
+    char buf[PROC_PIDPATHINFO_MAXSIZE];
+    int n = proc_pidpath(pid, buf, sizeof(buf));
+    return n > 0 ? std::string(buf, n) : std::string();
+#else
+    char buf[PATH_MAX];
+    std::string link = "/proc/" + std::to_string(pid) + "/exe";
+    ssize_t n = readlink(link.c_str(), buf, sizeof(buf) - 1);
+    if (n <= 0) {
+        return "";
+    }
+    std::string p(buf, n);
+    // A program rebuilt since it started.
+    const std::string deleted = " (deleted)";
+    if (p.size() > deleted.size() && p.compare(p.size() - deleted.size(), deleted.size(), deleted) == 0) {
+        p.resize(p.size() - deleted.size());
+    }
+    return p;
+#endif
+}
+
+void record(pid_t pid, const std::string& program) {
+    if (recordDir.empty()) {
+        return;
+    }
+    std::string file = recordDir + "/" + std::to_string(pid);
+    if (FILE* f = fopen(file.c_str(), "w")) {
+        fputs(program.c_str(), f);
+        fclose(f);
+    }
+}
+
+void forget(pid_t pid) {
+    if (!recordDir.empty()) {
+        unlink((recordDir + "/" + std::to_string(pid)).c_str());
+    }
+}
+
+// Waits for a child of ours to end; its exit status.
+int reap(pid_t pid) {
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+    }
+    forget(pid);
+    return st;
+}
+
+// Ends a process that is not our child, and its process group: SIGTERM, then
+// SIGKILL if it is still there after STOP_WAIT.
+void endLeftover(pid_t pid);
+
 pid_t spawn(bool safe) {
     std::vector<std::string> args;
     args.push_back(state.config.program);
@@ -91,6 +160,7 @@ pid_t spawn(bool safe) {
 // Everything the child needs is built before fork(): after it, in a process
 // with other threads, only async-signal-safe calls are allowed.
 pid_t spawnChild(const std::vector<std::string>& args) {
+    std::string program = args.empty() ? std::string() : realPath(args[0]);
     std::vector<char*> argv;
     for (auto& a : args) {
         argv.push_back(const_cast<char*>(a.c_str()));
@@ -128,6 +198,9 @@ pid_t spawnChild(const std::vector<std::string>& args) {
         }
         execv(argv[0], argv.data());
         _exit(127);
+    }
+    if (pid > 0) {
+        record(pid, program);
     }
     return pid;
 }
@@ -213,9 +286,7 @@ void run() {
         auto started = Clock::now();
         changed.notify_all();
         l.unlock();
-        int st = 0;
-        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
-        }
+        int st = reap(pid);
         l.lock();
         ended(st, started);
         changed.notify_all();
@@ -286,9 +357,7 @@ void runHelper(Helper* h) {
             say("started " + h->name + " (pid " + std::to_string(pid) + ")");
             auto started = Clock::now();
             l.unlock();
-            int st = 0;
-            while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
-            }
+            int st = reap(pid);
             l.lock();
             h->pid = 0;
             changed.notify_all();
@@ -366,6 +435,66 @@ void fppdRestart() {
     std::unique_lock<std::mutex> l(lock);
     stopLocked(l);
     startLocked();
+}
+
+namespace {
+bool alive(pid_t pid) {
+    return kill(pid, 0) == 0 || errno == EPERM;
+}
+
+void endLeftover(pid_t pid) {
+    kill(-pid, SIGCONT);
+    kill(-pid, SIGTERM);
+    kill(pid, SIGCONT);
+    kill(pid, SIGTERM);
+    auto deadline = Clock::now() + STOP_WAIT;
+    while (alive(pid) && Clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (alive(pid)) {
+        say("pid " + std::to_string(pid) + " did not stop: killing it");
+    }
+    // The rest of its group too, whether or not it went quietly.
+    kill(-pid, SIGKILL);
+    kill(pid, SIGKILL);
+}
+} // namespace
+
+void takeOverChildRecords(const std::string& dir) {
+    if (DIR* d = opendir(dir.c_str())) {
+        std::vector<std::pair<pid_t, std::string>> found;
+        while (dirent* e = readdir(d)) {
+            char* end = nullptr;
+            long pid = strtol(e->d_name, &end, 10);
+            if (e->d_name[0] == '\0' || *end != '\0' || pid <= 1) {
+                continue;
+            }
+            std::string file = dir + "/" + e->d_name;
+            std::string program;
+            if (FILE* f = fopen(file.c_str(), "r")) {
+                char buf[PATH_MAX];
+                size_t n = fread(buf, 1, sizeof(buf), f);
+                program.assign(buf, n);
+                fclose(f);
+            }
+            found.emplace_back((pid_t)pid, program);
+            unlink(file.c_str());
+        }
+        closedir(d);
+        for (auto& [pid, program] : found) {
+            // Only the program we started: the pid may be another's by now.
+            std::string now = programOf(pid);
+            if (program.empty() || now.empty() || realPath(now) != program) {
+                continue;
+            }
+            say("ending " + program + " (pid " + std::to_string(pid) + "), left running by an earlier front door");
+            endLeftover(pid);
+        }
+    } else {
+        mkdir(dir.c_str(), 0700);
+    }
+    std::lock_guard<std::mutex> l(lock);
+    recordDir = dir;
 }
 
 std::string supervisorState() {
