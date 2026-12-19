@@ -53,7 +53,7 @@ int fppdRestarts();
 // Starts a program as the front door's child: its own process group, the
 // signal defaults, none of the front door's file descriptors, and on Linux
 // ended if the front door is killed.  args[0] is the program.  -1 on failure.
-pid_t spawnChild(const std::vector<std::string>& args);
+pid_t spawnChild(const std::vector<std::string>& args, const std::string& dir = "");
 
 // The desktop app keeps a record of each child it starts, in dir: a file
 // named for its pid holding its program's path.  A front door that is killed

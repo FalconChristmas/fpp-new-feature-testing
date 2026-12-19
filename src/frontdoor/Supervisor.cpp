@@ -152,14 +152,21 @@ pid_t spawn(bool safe) {
     if (safe) {
         args.push_back("--safe-mode");
     }
-    return spawnChild(args);
+    // In its own directory, as the macOS LaunchAgent runs it: there fppd
+    // finds libfpp.dylib (a bare install name) through the working
+    // directory, and started from anywhere else dyld aborts it.  systemd runs
+    // it from /, and on Linux the rpath finds libfpp.so either way.
+    std::string dir = realPath(state.config.program);
+    size_t slash = dir.rfind('/');
+    dir = slash == std::string::npos ? std::string() : dir.substr(0, slash ? slash : 1);
+    return spawnChild(args, dir);
 }
 
 } // namespace
 
 // Everything the child needs is built before fork(): after it, in a process
 // with other threads, only async-signal-safe calls are allowed.
-pid_t spawnChild(const std::vector<std::string>& args) {
+pid_t spawnChild(const std::vector<std::string>& args, const std::string& dir) {
     std::string program = args.empty() ? std::string() : realPath(args[0]);
     std::vector<char*> argv;
     for (auto& a : args) {
@@ -195,6 +202,9 @@ pid_t spawnChild(const std::vector<std::string>& args) {
         // Not the front door's listening sockets or connections.
         for (long fd = 3; fd < maxFd; ++fd) {
             close((int)fd);
+        }
+        if (!dir.empty() && chdir(dir.c_str()) != 0) {
+            _exit(127);
         }
         execv(argv[0], argv.data());
         _exit(127);
