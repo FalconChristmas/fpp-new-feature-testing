@@ -16,11 +16,21 @@
 // GStreamer's and GraphicsMagick's plugins, PHP and the tools FPP's scripts
 // call -- and nothing from Homebrew or anywhere else on the Mac.
 //
-// The front door does the work and decides the port; this only starts it,
-// shows where the UI is, and stops it (and so fppd) when FPP quits.
+// The front door does the work; this starts it, shows where the UI is,
+// restarts it on another port when Settings asks, and stops it (and so fppd)
+// when FPP quits.
+//
+// The port lives in one place, the media folder's HTTPPort setting, which
+// the front door reads (that port if it is free, else 80, else 8080 and up)
+// and writes back, and which PHP and fppd read too.  Settings only passes
+// the front door --port N, and it saves N there.
 
 #import <Cocoa/Cocoa.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <signal.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 @interface FPPLauncher : NSObject <NSApplicationDelegate>
 @property(strong) NSStatusItem* item;
@@ -31,7 +41,45 @@
 @property(strong) NSMutableString* lastLines;
 @property(assign) BOOL quitting;
 @property(strong) dispatch_source_t termSource;
+// Settings
+@property(strong) NSWindow* settings;
+@property(strong) NSTextField* portField;
+@property(strong) NSButton* openBrowserBox;
+@property(strong) NSTextField* settingsNote;
+// A restart on another port: the port asked for, and the one FPP was on.
+@property(assign) int restartPort;
+@property(assign) int requestedPort;
+@property(assign) int previousPort;
+// The port the front door could not have at startup, and who has it.
+@property(strong) NSString* portNote;
 @end
+
+// Whether this Mac lets us listen on port on every address, as the front
+// door does (IPv4, and IPv6 where there is any).
+static BOOL portIsFree(int port) {
+    int s4 = socket(AF_INET, SOCK_STREAM, 0);
+    if (s4 < 0) {
+        return NO;
+    }
+    int one = 1;
+    setsockopt(s4, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in a4 = { .sin_len = sizeof(a4), .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_ANY) };
+    BOOL ok = bind(s4, (struct sockaddr*)&a4, sizeof(a4)) == 0 && listen(s4, 1) == 0;
+    close(s4);
+    if (!ok) {
+        return NO;
+    }
+    int s6 = socket(AF_INET6, SOCK_STREAM, 0);
+    if (s6 < 0) {
+        return YES; // no IPv6 on this Mac
+    }
+    setsockopt(s6, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    setsockopt(s6, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof(one));
+    struct sockaddr_in6 a6 = { .sin6_len = sizeof(a6), .sin6_family = AF_INET6, .sin6_port = htons(port), .sin6_addr = in6addr_any };
+    ok = bind(s6, (struct sockaddr*)&a6, sizeof(a6)) == 0 && listen(s6, 1) == 0;
+    close(s6);
+    return ok;
+}
 
 @implementation FPPLauncher
 
@@ -49,6 +97,33 @@
     }
     NSString* support = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
     return [support stringByAppendingPathComponent:@"FPP"];
+}
+
+// The port in a UI address ("http://localhost:8080/" is 8080, no port is 80).
+static int portOf(NSString* url) {
+    NSURL* u = url ? [NSURL URLWithString:url] : nil;
+    return u ? (u.port ? u.port.intValue : 80) : 0;
+}
+
+// The HTTPPort setting in the media folder's settings file (80 if none).
+- (int)savedPort {
+    NSString* text = [NSString stringWithContentsOfFile:[self.media stringByAppendingPathComponent:@"settings"]
+                                               encoding:NSUTF8StringEncoding
+                                                  error:nil];
+    for (NSString* line in [text componentsSeparatedByString:@"\n"]) {
+        NSRange eq = [line rangeOfString:@"="];
+        if (eq.location == NSNotFound) {
+            continue;
+        }
+        NSString* key = [[line substringToIndex:eq.location] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if ([key isEqualToString:@"HTTPPort"]) {
+            NSString* v = [[line substringFromIndex:NSMaxRange(eq)] stringByTrimmingCharactersInSet:
+                                                                         [NSCharacterSet characterSetWithCharactersInString:@" \t\r\""]];
+            int p = v.intValue;
+            return p > 0 && p < 65536 ? p : 80;
+        }
+    }
+    return 80;
 }
 
 - (NSDictionary*)environment {
@@ -110,10 +185,28 @@
     });
     dispatch_resume(self.termSource);
 
+    // An accessory app has no menu bar, but its main menu's key equivalents
+    // still work: without an Edit menu, Settings' port field takes no paste.
+    NSMenu* main = [[NSMenu alloc] init];
+    NSMenu* edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [edit addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+    [[main addItemWithTitle:@"Edit" action:nil keyEquivalent:@""] setSubmenu:edit];
+    NSApp.mainMenu = main;
+
     self.item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     self.item.button.title = @"FPP";
     [self buildMenu];
-    [self start];
+    [self start:0 open:[self openBrowser]];
+}
+
+// OpenBrowser (default YES): open the UI in the browser once it is up.
+- (BOOL)openBrowser {
+    NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
+    return [defaults objectForKey:@"OpenBrowser"] == nil || [defaults boolForKey:@"OpenBrowser"];
 }
 
 - (void)buildMenu {
@@ -123,12 +216,20 @@
                                              keyEquivalent:@""];
     status.enabled = NO;
     [menu addItem:status];
+    if (self.url && self.portNote) {
+        NSMenuItem* note = [[NSMenuItem alloc] initWithTitle:self.portNote action:nil keyEquivalent:@""];
+        note.enabled = NO;
+        [menu addItem:note];
+    }
     [menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem* open = [menu addItemWithTitle:@"Open FPP" action:@selector(openUI:) keyEquivalent:@"o"];
     open.target = self;
     open.enabled = self.url != nil;
     NSMenuItem* folder = [menu addItemWithTitle:@"Show Media Folder" action:@selector(showMedia:) keyEquivalent:@""];
     folder.target = self;
+    NSMenuItem* prefs = [menu addItemWithTitle:@"Settings…" action:@selector(showSettings:) keyEquivalent:@","];
+    prefs.target = self;
+    prefs.enabled = self.task != nil && self.url != nil;
     [menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem* quit = [menu addItemWithTitle:@"Quit FPP" action:@selector(quit:) keyEquivalent:@"q"];
     quit.target = self;
@@ -148,29 +249,67 @@
             [self.lastLines deleteCharactersInRange:NSMakeRange(0, self.lastLines.length - 4000)];
         }
         // "fpp-frontdoor: desktop: the UI is at http://localhost:8080/"
+        // and, when it is not on the saved port, " -- port 80 is in use or
+        // not allowed".
         NSRange at = [text rangeOfString:@"the UI is at "];
         if (at.location != NSNotFound) {
             NSString* rest = [text substringFromIndex:NSMaxRange(at)];
-            NSString* u = [[rest componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] firstObject];
+            NSString* line = [[rest componentsSeparatedByString:@"\n"] firstObject];
+            NSString* u = [[line componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] firstObject];
             if (u.length) {
                 self.url = u;
+                self.requestedPort = 0;
+                self.portNote = nil;
+                NSRange busy = [line rangeOfString:@" -- port "];
+                if (busy.location != NSNotFound) {
+                    [self explainBusyPort:[[line substringFromIndex:NSMaxRange(busy)] intValue]];
+                }
                 [self buildMenu];
             }
         }
     });
 }
 
-- (void)start {
+// The front door could not have the saved port: say who has it, from the
+// Server header of whatever answers there (macOS's Apache, most often).
+- (void)explainBusyPort:(int)port {
+    if (port <= 0) {
+        return;
+    }
+    self.portNote = [NSString stringWithFormat:@"Port %d is in use — change the port in Settings", port];
+    NSMutableURLRequest* req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%d/", port]]];
+    req.HTTPMethod = @"HEAD";
+    req.timeoutInterval = 3;
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData* d, NSURLResponse* r, NSError* e) {
+        NSString* server = [r isKindOfClass:[NSHTTPURLResponse class]] ? [(NSHTTPURLResponse*)r valueForHTTPHeaderField:@"Server"] : nil;
+        if (!server.length) {
+            return;
+        }
+        NSString* who = [[server componentsSeparatedByString:@" "] firstObject];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.portNote) {
+                self.portNote = [NSString stringWithFormat:@"Port %d is in use by %@ — change the port in Settings", port, who];
+                [self buildMenu];
+            }
+        });
+    }] resume];
+}
+
+// Starts the front door; port 0 lets it choose (the saved port, 80, 8080...).
+- (void)start:(int)port open:(BOOL)open {
     NSTask* task = [[NSTask alloc] init];
     task.executableURL = [NSURL fileURLWithPath:[self resource:@"fpp/src/fpp-frontdoor"]];
     // --exit-with-parent: if this app is killed or crashes, the front door
     // (and fppd with it) stops by itself rather than running on unseen.
     NSMutableArray* args = [@[ @"--desktop", @"--exit-with-parent", @"--media", self.media, @"--php-fpm", [self resource:@"sbin/php-fpm"] ] mutableCopy];
-    // OpenBrowser (default YES): open the UI in the browser once it is up.
-    NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
-    if ([defaults objectForKey:@"OpenBrowser"] == nil || [defaults boolForKey:@"OpenBrowser"]) {
+    if (port > 0) {
+        [args addObjectsFromArray:@[ @"--port", [NSString stringWithFormat:@"%d", port] ]];
+    }
+    if (open) {
         [args addObject:@"--open"];
     }
+    self.requestedPort = port;
+    self.lastLines = [NSMutableString string];
     task.arguments = args;
     task.environment = [self environment];
     task.currentDirectoryURL = [NSURL fileURLWithPath:self.media];
@@ -196,12 +335,35 @@
         return;
     }
     self.task = task;
+    [self buildMenu];
 }
 
 - (void)frontDoorEnded:(NSTask*)t {
     self.task = nil;
     if (self.quitting) {
         [NSApp replyToApplicationShouldTerminate:YES];
+        return;
+    }
+    // Stopped for Settings: start again on the new port.
+    if (self.restartPort > 0) {
+        int port = self.restartPort;
+        self.restartPort = 0;
+        self.url = nil;
+        [self buildMenu];
+        [self start:port open:[self openBrowser]];
+        return;
+    }
+    // The port Settings asked for could not be had after all (taken since it
+    // was checked): say so, and come back where FPP was.
+    if (self.requestedPort > 0 && !self.url) {
+        int asked = self.requestedPort;
+        NSString* why = [self.lastLines stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSAlert* alert = [[NSAlert alloc] init];
+        alert.messageText = [NSString stringWithFormat:@"FPP could not use port %d", asked];
+        alert.informativeText = [[[why componentsSeparatedByString:@"\n"] lastObject] ?: @"" copy];
+        [NSApp activateIgnoringOtherApps:YES];
+        [alert runModal];
+        [self start:self.previousPort open:[self openBrowser]];
         return;
     }
     // It stopped on its own: say why (its last lines name the reason, such as
@@ -236,6 +398,99 @@
 
 - (void)quit:(id)sender {
     [NSApp terminate:nil];
+}
+
+// --- Settings -----------------------------------------------------------------
+
+- (NSTextField*)label:(NSString*)text frame:(NSRect)frame {
+    NSTextField* l = [NSTextField wrappingLabelWithString:text];
+    l.frame = frame;
+    return l;
+}
+
+- (void)showSettings:(id)sender {
+    if (!self.settings) {
+        NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 440, 210)
+                                                  styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+        w.title = @"FPP Settings";
+        w.releasedWhenClosed = NO;
+        NSView* v = w.contentView;
+
+        NSTextField* portLabel = [NSTextField labelWithString:@"Web UI port:"];
+        portLabel.frame = NSMakeRect(20, 166, 100, 20);
+        [v addSubview:portLabel];
+        self.portField = [[NSTextField alloc] initWithFrame:NSMakeRect(124, 164, 80, 24)];
+        NSNumberFormatter* f = [[NSNumberFormatter alloc] init];
+        f.allowsFloats = NO;
+        f.minimum = @1;
+        f.maximum = @65535;
+        f.usesGroupingSeparator = NO;
+        self.portField.formatter = f;
+        self.portField.target = self;
+        self.portField.action = @selector(saveSettings:);
+        [v addSubview:self.portField];
+        [v addSubview:[self label:@"80 is the usual port. If another web server on this Mac (such as macOS's own Apache) "
+                                  @"has it, pick another, such as 8080; other players and your browser then reach FPP there."
+                            frame:NSMakeRect(20, 106, 400, 52)]];
+
+        self.openBrowserBox = [NSButton checkboxWithTitle:@"Open FPP in the browser when it starts" target:nil action:nil];
+        self.openBrowserBox.frame = NSMakeRect(18, 78, 400, 20);
+        [v addSubview:self.openBrowserBox];
+
+        self.settingsNote = [self label:@"" frame:NSMakeRect(20, 44, 400, 30)];
+        self.settingsNote.textColor = [NSColor systemRedColor];
+        [v addSubview:self.settingsNote];
+
+        NSButton* save = [NSButton buttonWithTitle:@"Save" target:self action:@selector(saveSettings:)];
+        save.frame = NSMakeRect(340, 12, 84, 32);
+        save.keyEquivalent = @"\r";
+        [v addSubview:save];
+        NSButton* cancel = [NSButton buttonWithTitle:@"Cancel" target:w action:@selector(performClose:)];
+        cancel.frame = NSMakeRect(252, 12, 84, 32);
+        cancel.keyEquivalent = @"\e";
+        [v addSubview:cancel];
+        [w center];
+        self.settings = w;
+    }
+    int current = portOf(self.url) ?: [self savedPort];
+    self.portField.stringValue = [NSString stringWithFormat:@"%d", current];
+    self.openBrowserBox.state = [self openBrowser] ? NSControlStateValueOn : NSControlStateValueOff;
+    self.settingsNote.stringValue = self.portNote ?: @"";
+    [NSApp activateIgnoringOtherApps:YES];
+    [self.settings makeKeyAndOrderFront:nil];
+    [self.settings makeFirstResponder:self.portField];
+}
+
+- (void)saveSettings:(id)sender {
+    int port = self.portField.intValue;
+    if (port < 1 || port > 65535) {
+        self.settingsNote.stringValue = @"The port is a number from 1 to 65535.";
+        return;
+    }
+    int current = portOf(self.url);
+    if (port != current && !portIsFree(port)) {
+        self.settingsNote.stringValue = [NSString stringWithFormat:@"Port %d is in use on this Mac. Pick another.", port];
+        return;
+    }
+    // Only a change is saved: an -OpenBrowser given on the command line is
+    // what the box showed, and must not become the saved preference.
+    BOOL open = self.openBrowserBox.state == NSControlStateValueOn;
+    if (open != [self openBrowser]) {
+        [[NSUserDefaults standardUserDefaults] setBool:open forKey:@"OpenBrowser"];
+    }
+    [self.settings orderOut:nil];
+    if (port == current || !self.task) {
+        return;
+    }
+    // The front door saves the new port as HTTPPort once it is listening.
+    self.previousPort = current;
+    self.restartPort = port;
+    self.url = nil;
+    self.portNote = nil;
+    [self buildMenu];
+    [self.task terminate];
 }
 
 // Quitting stops the front door, which stops fppd and php-fpm on its way out
