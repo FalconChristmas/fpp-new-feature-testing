@@ -68,6 +68,12 @@ if git -C "$TREE" rev-parse --git-dir >/dev/null 2>&1; then
     fi
 fi
 
+# www/fppdefines.php must be the generator's output: a copy of the generator
+# itself (an old make with short tags off) reads ../src/Sequence.h at page
+# load, which the app does not have.
+grep -q "^define('FPPD_MAX_CHANNELS'" "$TREE/www/fppdefines.php" ||
+    { echo "www/fppdefines.php holds no defines: rm src/fppversion.c and make" >&2; exit 1; }
+
 # --- PHP ---------------------------------------------------------------------
 cp "$BREW/opt/php/sbin/php-fpm" "$R/sbin/"
 cp "$BREW/opt/php/bin/php" "$R/bin/"
