@@ -10,6 +10,8 @@
 	<string>com.falconchristmas.fpp</string>
 	<key>CFBundleExecutable</key>
 	<string>FPP</string>
+	<key>CFBundleIconFile</key>
+	<string>FPP</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

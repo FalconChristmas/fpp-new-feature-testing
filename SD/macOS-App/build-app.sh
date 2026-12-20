@@ -18,7 +18,11 @@
 # Notarization: a Developer ID signed app is sent to Apple's notary service
 # when that file also gives NOTARIZE_EMAIL and NOTARIZE_PWD (an app-specific
 # password), and the ticket is stapled to it; --no-notarize skips that.  Only
-# those three variables are taken from the file.
+# those three variables are taken from the file (signing.sh).
+#
+# The icon is www/images/redesign/app-icon.svg, the web UI's own, rendered
+# with rsvg-convert (librsvg, which Homebrew's gstreamer brings).  For a DMG
+# to hand out, run build-dmg.sh on the app.
 
 set -e
 set -o pipefail
@@ -39,23 +43,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-NOTARIZE_EMAIL="" NOTARIZE_PWD="" DEVELOPMENT_TEAM=""
-INFO="${FPP_NOTARIZE_INFO:-$HOME/.apple-notarize-info}"
-if [ "$ADHOC" = 0 ] && [ -f "$INFO" ]; then
-    # Sourced in a subshell, so nothing else in it reaches this script's
-    # environment or the tools it runs.
-    eval "$(. "$INFO" > /dev/null 2>&1
-            for v in NOTARIZE_EMAIL NOTARIZE_PWD DEVELOPMENT_TEAM; do printf '%s=%q\n' "$v" "${!v}"; done)"
-fi
-if [ "$ADHOC" = 1 ]; then
-    SIGN="-"
-elif [ -z "$SIGN" ] && [ -n "$DEVELOPMENT_TEAM" ]; then
-    SIGN="$(security find-identity -v -p codesigning |
-            awk -v team="($DEVELOPMENT_TEAM)\"" 'index($0, "\"Developer ID Application:") && index($0, team) { print $2; exit }')"
-    [ -n "$SIGN" ] || { echo "no \"Developer ID Application\" identity for team $DEVELOPMENT_TEAM ($INFO) in the keychain" >&2; exit 1; }
-    echo "signing with the Developer ID Application identity of team $DEVELOPMENT_TEAM ($INFO)"
-fi
-SIGN="${SIGN:--}"
+. "$HERE/signing.sh"
+signing_setup "$ADHOC" "$SIGN"
 
 BREW="$(brew --prefix 2>/dev/null || echo /opt/homebrew)"
 need() {
@@ -65,6 +54,7 @@ need "$TREE/src/fppd" "build FPP first: make in src/"
 need "$TREE/src/fpp-frontdoor" "build FPP first: make in src/"
 need "$BREW/opt/php/sbin/php-fpm" "brew install php"
 need "$BREW/opt/gstreamer/libexec/gstreamer-1.0/gst-plugin-scanner" "brew install gstreamer"
+command -v rsvg-convert > /dev/null || { echo "missing: rsvg-convert (brew install librsvg)" >&2; exit 1; }
 
 APP="$OUT/FPP.app"
 C="$APP/Contents"
@@ -187,6 +177,21 @@ MINOS="$(sw_vers -productVersion | cut -d. -f1).0"
 sed -e "s|@VERSION@|${SHORT:-0}|" -e "s|@BUILD@|${VERSION:-0}|" -e "s|@MINOS@|$MINOS|" "$HERE/Info.plist" > "$C/Info.plist"
 clang -fobjc-arc -O2 -Wl,-headerpad_max_install_names -mmacosx-version-min="$MINOS" -framework Cocoa -o "$C/MacOS/FPP" "$HERE/Launcher.m"
 
+# The icon: the web UI's app-icon.svg, which fills its 96x96 square, drawn
+# on macOS's icon grid (an 824-point body centred on a 1024 canvas) by
+# widening its viewBox, at every size an .icns holds.
+ICONS="$(mktemp -d)"
+sed 's|width="96" height="96" viewBox="0 0 96 96"|width="1024" height="1024" viewBox="-11.65 -11.65 119.3 119.3"|' \
+    "$TREE/www/images/redesign/app-icon.svg" > "$ICONS/icon.svg"
+grep -q 'viewBox="-11.65' "$ICONS/icon.svg" || { echo "www/images/redesign/app-icon.svg is no longer 96x96: fix the icon step" >&2; exit 1; }
+mkdir "$ICONS/FPP.iconset"
+for s in 16 32 128 256 512; do
+    rsvg-convert -w "$s" -h "$s" -o "$ICONS/FPP.iconset/icon_${s}x${s}.png" "$ICONS/icon.svg"
+    rsvg-convert -w $((s * 2)) -h $((s * 2)) -o "$ICONS/FPP.iconset/icon_${s}x${s}@2x.png" "$ICONS/icon.svg"
+done
+iconutil -c icns -o "$R/FPP.icns" "$ICONS/FPP.iconset"
+rm -rf "$ICONS"
+
 # A link out of the bundle (or to nothing) makes Gatekeeper and the notary
 # service reject the whole app ("invalid destination for symbolic link").
 links_out() {
@@ -205,27 +210,11 @@ BAD="$(links_out)"
 python3 -I "$HERE/bundle_macho.py" "$APP" --sign "$SIGN" --entitlements "$HERE/entitlements.plist"
 
 # --- notarize ----------------------------------------------------------------
-if [ "$SIGN" != "-" ] && [ "$NOTARIZE" = 1 ] && [ -n "$NOTARIZE_EMAIL" ] && [ -n "$NOTARIZE_PWD" ]; then
-    TEAM="${DEVELOPMENT_TEAM:-$(codesign -dv "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')}"
-    ZIP="$(mktemp -d)/FPP.zip"
-    ditto -c -k --keepParent "$APP" "$ZIP"
-    echo "sending $APP to Apple's notary service (team $TEAM); this takes a few minutes"
-    # notarytool takes the password on its command line or from a keychain
-    # profile; the file gives it, so it is on the command line while this runs.
-    RESULT="$(xcrun notarytool submit "$ZIP" --apple-id "$NOTARIZE_EMAIL" --password "$NOTARIZE_PWD" \
-              --team-id "$TEAM" --wait --output-format json)" || true
-    rm -rf "$(dirname "$ZIP")"
-    STATUS="$(echo "$RESULT" | sed -n 's/.*"status" *: *"\([^"]*\)".*/\1/p' | head -1)"
-    ID="$(echo "$RESULT" | sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' | head -1)"
-    if [ "$STATUS" != "Accepted" ]; then
-        echo "notarization: ${STATUS:-failed} ${ID:+(see: xcrun notarytool log $ID --apple-id ... --team-id $TEAM)}" >&2
-        echo "$RESULT" >&2
-        exit 1
-    fi
-    xcrun stapler staple "$APP"
+if [ "$NOTARIZE" = 1 ] && can_notarize; then
+    notarize "$APP"
     spctl --assess --type execute -v "$APP"
 elif [ "$SIGN" != "-" ] && [ "$NOTARIZE" = 1 ]; then
-    echo "not notarized: no NOTARIZE_EMAIL/NOTARIZE_PWD in $INFO" >&2
+    echo "not notarized: no NOTARIZE_EMAIL/NOTARIZE_PWD in $NOTARIZE_INFO" >&2
 fi
 
 du -sh "$APP"
