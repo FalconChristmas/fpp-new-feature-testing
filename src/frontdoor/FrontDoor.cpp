@@ -994,6 +994,8 @@ void usage(const char* argv0) {
             "  --no-fppd        do not run fppd (it is run some other way)\n"
             "  --allow-remote   answer other computers too\n"
             "  --open           open the UI in the browser once listening\n"
+            "  --exit-with-parent  stop (and stop fppd) when the program that started this one\n"
+            "                   ends, however it ends: for an app that runs the front door\n"
             "  (with --desktop, --media defaults to " "~/Library/Application Support/FPP on macOS, else\n"
             "   $XDG_DATA_HOME/fpp)\n",
             argv0);
@@ -1006,6 +1008,7 @@ int main(int argc, char** argv) {
     bool noFppd = false;
     bool allowRemote = false;
     bool openUi = false;
+    pid_t parent = 0; // --exit-with-parent: the program that started us
     bool mediaGiven = false;
     bool phpGiven = false;
     bool listenGiven = false;
@@ -1058,6 +1061,8 @@ int main(int argc, char** argv) {
             allowRemote = true;
         } else if (a == "--open") {
             openUi = true;
+        } else if (a == "--exit-with-parent") {
+            parent = getppid();
         } else {
             usage(argv[0]);
             return a == "--help" || a == "-h" ? 0 : 2;
@@ -1154,6 +1159,18 @@ int main(int argc, char** argv) {
     if (openUi) {
         a.getLoop()->runAfter(0.5, []() {
             openBrowser("http://localhost" + (cfg.port == 80 ? std::string() : ":" + std::to_string(cfg.port)) + "/");
+        });
+    }
+    if (parent > 1) {
+        // The app (FPP.app's menu-bar item) normally stops us with SIGTERM when
+        // it quits; if it is killed or crashes instead, we would be left
+        // running fppd with nothing on screen to stop it.  An orphan's parent
+        // becomes launchd (or init): when it changes, the app is gone.
+        a.getLoop()->runEvery(1.0, [parent]() {
+            if (getppid() != parent) {
+                fprintf(stderr, "fpp-frontdoor: the program that started it has ended; stopping\n");
+                app().quit();
+            }
         });
     }
     a.run();

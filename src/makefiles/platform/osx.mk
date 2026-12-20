@@ -11,6 +11,9 @@ endif
 
 CFLAGS += -DPLATFORM_OSX  -I$(HOMEBREW)/include -Wswitch
 LDFLAGS += -L.  -L$(HOMEBREW)/lib
+# Room in every binary to rewrite its library paths: FPP.app
+# (SD/macOS-App/build-app.sh) points them inside the app.
+LDFLAGS += -Wl,-headerpad_max_install_names
 
 MAGICK_INCLUDE_PATH=-I$(HOMEBREW)/include/GraphicsMagick
 

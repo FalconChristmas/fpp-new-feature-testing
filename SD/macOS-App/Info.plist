@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>FPP</string>
+	<key>CFBundleDisplayName</key>
+	<string>FPP</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.falconchristmas.fpp</string>
+	<key>CFBundleExecutable</key>
+	<string>FPP</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@BUILD@</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>@MINOS@</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>FPP talks to the controllers and other players on your network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_fppd._udp</string>
+		<string>_wled._tcp</string>
+		<string>_http._tcp</string>
+	</array>
+</dict>
+</plist>

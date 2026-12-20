@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- fppd loads output plugins and user plugins built on this Mac, which
+	     are not signed by FPP's team. -->
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+	<!-- PHP's OPcache JIT and FFI. -->
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+	<!-- The launcher hands its children the environment that points them at
+	     the app's own plugins. -->
+	<key>com.apple.security.cs.allow-dyld-environment-variables</key>
+	<true/>
+</dict>
+</plist>
