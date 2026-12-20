@@ -476,7 +476,7 @@ int BBB48StringOutput::Init(Json::Value config) {
             // need to output this pin, configure it
             std::string pinName = root["outputs"][x]["pin"].asString();
             const PinCapabilities& pin = PinCapabilities::getPinByName(pinName);
-            m_usedGPIOS.push_back(pinName);
+            m_dataPins.push_back(pinName);
             pin.configPin("gpio", true, "BBB48String-" + std::to_string(x + 1));
             allStringMap.push_back(x);
             if (x >= m_licensedOutputs && m_strings[x]->m_outputBytes > 0) {
@@ -608,7 +608,11 @@ int BBB48StringOutput::Init(Json::Value config) {
         }
     }
     outputFile.close();
-    if (m_gpio0Data.gpioStringMap.size() > 0) {
+    if (m_gpio0Data.gpioStringMap.empty()) {
+        // PRU0 is not ours: a serial output can run there, keeping its ring
+        // in PRU0's data RAM, so the frame must not spill into it (GH #3289)
+        split1args.push_back("-DNO_OTHER_PRU_RAM");
+    } else {
         split1args.push_back("-DDDRONLY");
         m_gpioData.copyToPru = false;
         m_gpio0Data.copyToPru = true;
@@ -698,6 +702,11 @@ int BBB48StringOutput::Init(Json::Value config) {
         }
     }
 
+    // Start the strings dark, whatever they were left showing: an idle
+    // player sends no frame until a sequence plays.  Not before this point:
+    // the frame buffers it goes through are only set up above.
+    sendBlankFrame();
+
     PixelString::AutoCreateOverlayModels(m_strings, m_autoCreatedModelNames);
     return retVal;
 }
@@ -729,7 +738,10 @@ int BBB48StringOutput::StartPRU(bool both) {
     // a stale word left from an earlier run can neither start output nor be
     // sent as pixel data.  Skipping the clear also keeps this from touching
     // the PRUSS while both cores are offline (crash e80ad9caf7).
-    m_pru = new BBBPru(pruNumber, true, true);
+    // The other core's data RAM is mapped only when that core runs a string
+    // program too: with it left to another program (a serial output), a
+    // write into it would land in that program's memory (GH #3289).
+    m_pru = new BBBPru(pruNumber, true, both);
     m_pruData = (BBB48StringData*)m_pru->data_ram;
     if (!m_pru->run("/tmp/FalconWS281x.out", true, false)) {
         LogErr(VB_CHANNELOUT,
@@ -757,7 +769,7 @@ int BBB48StringOutput::StartPRU(bool both) {
 
     return 1;
 }
-void BBB48StringOutput::StopPRU(bool wait) {
+void BBB48StringOutput::StopPRU(bool wait, int timeoutMs) {
     // Send the stop command
     m_pruData->response = 0;
     m_pruData->command = 0xFFFF;
@@ -774,14 +786,14 @@ void BBB48StringOutput::StopPRU(bool wait) {
     // PRU1 had already been stopped. So every access to PRU RAM here finishes
     // while both cores are still up, and nothing touches it afterwards.
     int cnt = 0;
-    while (wait && cnt < 25 && m_pruData->response != 0xFFFF) {
+    while (wait && cnt < timeoutMs && m_pruData->response != 0xFFFF) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
         cnt++;
         __asm__ __volatile__("" ::: "memory");
     }
     if (m_pru0) {
         cnt = 0;
-        while (wait && cnt < 25 && m_pru0Data->response != 0xFFFF) {
+        while (wait && cnt < timeoutMs && m_pru0Data->response != 0xFFFF) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             cnt++;
             __asm__ __volatile__("" ::: "memory");
@@ -802,14 +814,86 @@ void BBB48StringOutput::StopPRU(bool wait) {
  */
 int BBB48StringOutput::Close(void) {
     LogDebug(VB_CHANNELOUT, "BBB48StringOutput::Close()\n");
-    BBBPru::ddrRelease("BBB48String");
     for (auto& n : m_autoCreatedModelNames) {
         PixelOverlayManager::INSTANCE.removeAutoOverlayModel(n);
     }
-    if (!m_gpioData.gpioStringMap.empty() || !m_gpio0Data.gpioStringMap.empty()) {
-        StopPRU();
+    if (m_pru && (!m_gpioData.gpioStringMap.empty() || !m_gpio0Data.gpioStringMap.empty())) {
+        // Leave the strings dark (issue #3287).  Nothing else will: an idle
+        // player sends no frames, so after an outputs reload or an fppd
+        // stop they would go on showing whatever they last latched.  The
+        // firmware only answers the stop once it is back waiting for a
+        // frame, so StopPRU() returning means the blank frame is out.
+        StopPRU(true, sendBlankFrame());
     }
+    // the PRU reads its frame buffers until it stops
+    BBBPru::ddrRelease("BBB48String");
+    releaseDataPins();
     return ChannelOutput::Close();
+}
+
+// The data lines are left pulled low, not floating: on a floating line the
+// cape's buffer turns noise into data, and the strings latch it and show it
+// until they get a frame (issue #3287).  They are still driven low here,
+// since the PRU drives them through the GPIO module and stopping it leaves
+// them as they were.
+void BBB48StringOutput::releaseDataPins() {
+    for (auto& name : m_dataPins) {
+        const PinCapabilities& pin = PinCapabilities::getPinByName(name);
+        if (auto* bbbPin = dynamic_cast<const BBBPinCapabilities*>(&pin)) {
+            bbbPin->releasePinPulledLow();
+        } else {
+            pin.releasePin();
+        }
+    }
+    m_dataPins.clear();
+}
+
+// An upper bound, in ms, on how long the firmware takes to clock out the
+// frame it was last given: 20us a byte (8 bits at the slow pixel timing's
+// 2.5us), once for each FrameData, as a GPIO0 pass on the same PRU follows
+// the first, doubled for the smart receiver gaps, the Falcon V4 packet and
+// the 300us reset, plus 25ms for a core that has not yet picked it up.
+int BBB48StringOutput::frameTimeMs() const {
+    uint32_t bytes = m_gpioData.outputStringLen + m_gpio0Data.outputStringLen;
+    return 25 + (int)(bytes * 40 / 1000);
+}
+
+// Hand the PRU(s) a frame of zeros, the length of the longest string, and
+// wait for the firmware to start on it.  Returns frameTimeMs() for it.
+int BBB48StringOutput::sendBlankFrame() {
+    // The firmware zeroes the command as it starts on a frame.
+    auto waitTaken = [this](int timeoutMs) {
+        for (int ms = 0; ms < timeoutMs; ms++) {
+            __asm__ __volatile__("" ::: "memory");
+            if (m_pruData->command == 0 && (!m_pru0Data || m_pru0Data->command == 0)) {
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    // a frame SendData() queued must be taken first, or its command is
+    // overwritten while its data may still be going out
+    waitTaken(frameTimeMs());
+
+    for (FrameData* d : { &m_gpioData, &m_gpio0Data }) {
+        std::fill(d->fmtCur.begin(), d->fmtCur.end(), 0);
+        d->outputStringLen = d->maxStringLen;
+    }
+    // forced: the copy in PRU memory is the last frame's, or whatever an
+    // earlier program left there, and the firmware reads it from there
+    sendData(m_gpioData, &m_pruData->address_dma, true);
+    if (m_pru0Data) {
+        sendData(m_gpio0Data, &m_pru0Data->address_dma, true);
+    }
+    BBBPru::frameDataBarrier();
+    if (m_pru0Data) {
+        m_pru0Data->command = m_gpio0Data.outputStringLen;
+    }
+    m_pruData->command = m_gpioData.outputStringLen;
+
+    int ms = frameTimeMs();
+    waitTaken(ms);
+    return ms;
 }
 
 void BBB48StringOutput::GetRequiredChannelRanges(
@@ -1041,7 +1125,7 @@ void BBB48StringOutput::PrepData(unsigned char* channelData) {
     }
 }
 
-void BBB48StringOutput::sendData(FrameData& d, uint32_t* dptr) {
+void BBB48StringOutput::sendData(FrameData& d, uint32_t* dptr, bool force) {
     bool doSwap = false;
     // compare everything the copy below would place in PRU memory - the
     // firmware reads those bytes from there rather than DDR, so a change
@@ -1049,38 +1133,31 @@ void BBB48StringOutput::sendData(FrameData& d, uint32_t* dptr) {
     //
     // Both buffers compared here are the ordinary-memory copies, never the
     // DDR ones: see FrameData.
-    uint32_t pruCopySize = std::min(d.frameSize, (uint32_t)(7624 + 7624 + m_pru->shared_ram_size));
+    //
+    // The firmware reads the frame from PRU1's data RAM (7624 bytes from
+    // offset 512), then from PRU0's when BBB48String runs that core too
+    // (only then is it mapped: see StartPRU()), then from the shared RAM.
+    const uint32_t ramSpan = 7624;
+    const uint32_t otherSpan = m_pru->other_data_ram ? ramSpan : 0;
+    uint32_t pruCopySize = std::min(d.frameSize, ramSpan + otherSpan + (uint32_t)m_pru->shared_ram_size);
     uint8_t* fmt = d.fmtCur.data();
     if (d.copyToPru &&
-        (m_curFrame == 1 || memcmp(d.fmtLast.data(), fmt, pruCopySize))) {
+        (force || m_curFrame == 1 || memcmp(d.fmtLast.data(), fmt, pruCopySize))) {
         // don't copy to PRU memory unless really needed to avoid bus contention
 
-        // copy first 7.5K into PRU mem directly
-        int fullsize = d.frameSize;
-        int mx = d.frameSize;
-        if (mx > (8 * 1024 - 512)) {
-            mx = 8 * 1024 - 512;
+        // a data RAM takes 8K - 512 bytes; the firmware moves on to the next
+        // memory 56 bytes before its end, so the copies overlap there
+        const uint32_t ramSize = 8 * 1024 - 512;
+        m_pru->memcpyToPRU(m_pru->data_ram + 512, fmt, std::min(d.frameSize, ramSize));
+        uint32_t pos = ramSpan;
+        if (otherSpan && d.frameSize > pos) {
+            m_pru->memcpyToPRU(m_pru->other_data_ram + 512, fmt + pos,
+                               std::min(d.frameSize - pos, ramSize));
+            pos += otherSpan;
         }
-
-        // first 7.5K to main PRU ram
-        m_pru->memcpyToPRU(m_pru->data_ram + 512, fmt, mx);
-        fullsize -= 7624;
-        if (fullsize > 0) {
-            int outsize = fullsize;
-            if (outsize > (8 * 1024 - 512)) {
-                outsize = 8 * 1024 - 512;
-            }
-            // second 7.5K to other PRU ram
-            m_pru->memcpyToPRU(m_pru->other_data_ram + 512, fmt + 7624,
-                               outsize);
-            fullsize -= 7624;
-        }
-        if (fullsize > 0) {
-            int outsize = fullsize;
-            if (outsize > m_pru->shared_ram_size) {
-                outsize = m_pru->shared_ram_size;
-            }
-            m_pru->memcpyToPRU(m_pru->shared_ram, fmt + 7624 + 7624, outsize);
+        if (m_pru->shared_ram && d.frameSize > pos) {
+            m_pru->memcpyToPRU(m_pru->shared_ram, fmt + pos,
+                               std::min(d.frameSize - pos, (uint32_t)m_pru->shared_ram_size));
         }
     }
 
