@@ -2,7 +2,11 @@
 ifeq '$(ARCH)' 'OSX'
 
 CHIP := $(shell uname -p 2> /dev/null)
-ifeq '$(CHIP)' 'arm'
+ifneq ($(FPP_MACOS_DEPS),)
+# FPP.app's own libraries (SD/macOS-App/build-deps.sh) in place of Homebrew's;
+# SD/macOS-App/make-fpp.sh sets this, with pkg-config and the target to match.
+HOMEBREW=$(FPP_MACOS_DEPS)
+else ifeq '$(CHIP)' 'arm'
 HOMEBREW=/opt/homebrew
 else
 HOMEBREW=/usr/local

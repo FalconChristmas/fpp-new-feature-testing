@@ -33,28 +33,77 @@ OUT="$PWD"
 SIGN=""
 ADHOC=0
 NOTARIZE=1
+DEPS=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -o) OUT="$2"; shift 2 ;;
         --sign) SIGN="$2"; shift 2 ;;
         --adhoc) ADHOC=1; shift ;;
         --no-notarize) NOTARIZE=0; shift ;;
-        *) echo "usage: $0 [-o OUTDIR] [--sign IDENTITY | --adhoc] [--no-notarize]" >&2; exit 2 ;;
+        --deps) DEPS="$2"; shift 2 ;;
+        *) echo "usage: $0 [-o OUTDIR] [--sign IDENTITY | --adhoc] [--no-notarize] [--deps PREFIX]" >&2; exit 2 ;;
     esac
 done
 
 . "$HERE/signing.sh"
 signing_setup "$ADHOC" "$SIGN"
 
-BREW="$(brew --prefix 2>/dev/null || echo /opt/homebrew)"
 need() {
     [ -e "$1" ] || { echo "missing: $1 ($2)" >&2; exit 1; }
 }
+# Where the libraries and programs the app is made of come from: Homebrew
+# (an app for the build Mac's macOS and later, its architecture only), or
+# with --deps the prefix build-deps.sh made (for the macOS and architectures
+# recorded there), which FPP must have been built against (make-fpp.sh).
+if [ -n "$DEPS" ]; then
+    DEPS="$(cd "$DEPS" && pwd)"
+    need "$DEPS/share/fpp/deps.env" "SD/macOS-App/build-deps.sh $DEPS"
+    . "$DEPS/share/fpp/deps.env"
+    MINOS="$FPP_DEPS_TARGET"
+    ARCHS="$FPP_DEPS_ARCHS"
+    PHP_FPM="$DEPS/sbin/php-fpm84"
+    PHP_CLI="$DEPS/bin/php84"
+    PHP_EXT="$(ls -d "$DEPS"/lib/php84/extensions/no-debug-non-zts-* 2>/dev/null | head -1)"
+    GST_LIB="$DEPS/lib"
+    GST_SCANNER="$DEPS/libexec/gstreamer-1.0/gst-plugin-scanner"
+    GM_LIB="$(ls -d "$DEPS"/lib/GraphicsMagick* 2>/dev/null | head -1)"
+    GM_SHARE="$(ls -d "$DEPS"/share/GraphicsMagick* 2>/dev/null | head -1)"
+    TOOLS="$DEPS/bin/ffmpeg $DEPS/bin/ffprobe $DEPS/bin/gm"
+    JQ="$DEPS/bin/jq"
+    export FPP_MACOS_DEPS="$DEPS"
+    # FPP itself must have been built for the same: a Homebrew-built fppd in
+    # an app of the prefix's libraries loads neither.
+    for a in $ARCHS; do
+        lipo "$TREE/src/fppd" -verify_arch "$a" 2> /dev/null ||
+            { echo "src/fppd has no $a: build FPP with SD/macOS-App/make-fpp.sh $DEPS" >&2; exit 1; }
+    done
+else
+    BREW="$(brew --prefix 2>/dev/null || echo /opt/homebrew)"
+    # Homebrew's libraries are built for the Mac they were installed on,
+    # to its minor version (a 27.2 Mac's need 27.2).
+    MINOS="$(sw_vers -productVersion | cut -d. -f1-2)"
+    ARCHS="$(uname -m)"
+    PHP_FPM="$BREW/opt/php/sbin/php-fpm"
+    PHP_CLI="$BREW/opt/php/bin/php"
+    PHP_EXT=""
+    GST_LIB="$BREW/lib"
+    GST_SCANNER="$BREW/opt/gstreamer/libexec/gstreamer-1.0/gst-plugin-scanner"
+    GMDIR="$(realpath "$BREW/opt/graphicsmagick")"
+    GM_LIB="$GMDIR/lib/GraphicsMagick"
+    GM_SHARE="$GMDIR/share/GraphicsMagick"
+    TOOLS="$BREW/bin/ffmpeg $BREW/bin/ffprobe $BREW/bin/gm"
+    JQ="$BREW/bin/jq"
+fi
 need "$TREE/src/fppd" "build FPP first: make in src/"
 need "$TREE/src/fpp-frontdoor" "build FPP first: make in src/"
-need "$BREW/opt/php/sbin/php-fpm" "brew install php"
-need "$BREW/opt/gstreamer/libexec/gstreamer-1.0/gst-plugin-scanner" "brew install gstreamer"
+need "$PHP_FPM" "PHP's php-fpm"
+need "$GST_SCANNER" "GStreamer"
+need "$GM_LIB/config" "GraphicsMagick"
 command -v rsvg-convert > /dev/null || { echo "missing: rsvg-convert (brew install librsvg)" >&2; exit 1; }
+ARCHFLAGS=""
+for a in $ARCHS; do
+    ARCHFLAGS="$ARCHFLAGS -arch $a"
+done
 
 APP="$OUT/FPP.app"
 C="$APP/Contents"
@@ -99,20 +148,36 @@ grep -q "^define('FPPD_MAX_CHANNELS'" "$TREE/www/fppdefines.php" ||
     { echo "www/fppdefines.php holds no defines: rm src/fppversion.c and make" >&2; exit 1; }
 
 # --- PHP ---------------------------------------------------------------------
-cp "$BREW/opt/php/sbin/php-fpm" "$R/sbin/"
-cp "$BREW/opt/php/bin/php" "$R/bin/"
+cp "$PHP_FPM" "$R/sbin/php-fpm"
+cp "$PHP_CLI" "$R/bin/php"
 cp "$HERE/php.ini" "$R/php/php.ini"
+# Homebrew's PHP has its extensions built in; MacPorts' are modules, loaded
+# from the app's own folder (the launcher sets FPP_PHP_EXTENSIONS to it).
+if [ -n "$PHP_EXT" ]; then
+    mkdir -p "$R/php/extensions"
+    {
+        echo '; The PHP extensions FPP.app ships (build-app.sh)'
+        echo 'extension_dir = "${FPP_PHP_EXTENSIONS}"'
+    } > "$R/php/conf.d/extensions.ini"
+    for f in "$PHP_EXT"/*.so; do
+        cp "$f" "$R/php/extensions/"
+        n="$(basename "$f")"
+        case "$n" in
+            opcache.so) echo "zend_extension = $n" ;;
+            *) echo "extension = $n" ;;
+        esac >> "$R/php/conf.d/extensions.ini"
+    done
+fi
 
 # --- tools FPP's PHP and scripts call that macOS lacks -----------------------
-# jq: the CSP generator and many scripts.  macOS has /usr/bin/jq from 15 on;
-# the app runs on the macOS it was built on or later (Homebrew's libraries
-# are built for it), so it needs its own only when built on 14 or earlier.
-if [ "$(sw_vers -productVersion | cut -d. -f1)" -lt 15 ]; then
-    need "$BREW/bin/jq" "brew install jq"
-    cp "$(realpath "$BREW/bin/jq")" "$R/bin/jq"
+# jq: the CSP generator and many scripts.  macOS has /usr/bin/jq from 15 on,
+# so the app needs its own when it runs on anything older.
+if [ "${MINOS%%.*}" -lt 15 ]; then
+    need "$JQ" "jq"
+    cp "$(realpath "$JQ")" "$R/bin/jq"
 fi
-for t in ffmpeg ffprobe gm; do
-    [ -x "$BREW/bin/$t" ] && cp "$(realpath "$BREW/bin/$t")" "$R/bin/$t"
+for t in $TOOLS; do
+    [ -x "$t" ] && cp "$(realpath "$t")" "$R/bin/$(basename "$t")"
 done
 
 # git: the app is no git checkout, and on a Mac without Xcode's command-line
@@ -136,34 +201,38 @@ GST_PLUGINS="coreelements playback typefindfunctions app audioconvert audioresam
     isomp4 matroska ogg vorbis opus flac wavparse mpg123 lame libav id3demux icydemux
     apetag audiofx deinterlace soup tcp udp rtp rtpmanager rtsp rtpmanagerbad dash
     hls adaptivedemux2 subparse pango jpeg png multifile mpegtsdemux mpegpsdemux aiff
-    dtls srtp webrtc interleave level"
+    interleave level"
 mkdir -p "$R/gstreamer-1.0"
 for p in $GST_PLUGINS; do
-    f="$BREW/lib/gstreamer-1.0/libgst$p.dylib"
+    f="$GST_LIB/gstreamer-1.0/libgst$p.dylib"
     if [ -e "$f" ]; then
         cp "$f" "$R/gstreamer-1.0/"
     else
         echo "note: GStreamer plugin $p is not installed; leaving it out" >&2
     fi
 done
-cp "$BREW/opt/gstreamer/libexec/gstreamer-1.0/gst-plugin-scanner" "$R/libexec/"
+cp "$GST_SCANNER" "$R/libexec/"
 # The soup plugin (souphttpsrc) opens libsoup by name at run time, so no
 # walk of load commands finds it: ship it, found through the launcher's
 # DYLD_FALLBACK_LIBRARY_PATH.
-need "$BREW/opt/libsoup/lib/libsoup-3.0.0.dylib" "brew install libsoup"
-cp "$(realpath "$BREW/opt/libsoup/lib/libsoup-3.0.0.dylib")" "$C/Frameworks/libsoup-3.0.0.dylib"
+if [ -e "$R/gstreamer-1.0/libgstsoup.dylib" ]; then
+    need "$GST_LIB/libsoup-3.0.0.dylib" "libsoup"
+    cp "$(realpath "$GST_LIB/libsoup-3.0.0.dylib")" "$C/Frameworks/libsoup-3.0.0.dylib"
+fi
 # GIO's TLS module, for https sources (souphttpsrc).
-if [ -d "$BREW/lib/gio/modules" ]; then
+if [ -d "$GST_LIB/gio/modules" ]; then
     mkdir -p "$R/gio-modules"
-    cp "$BREW"/lib/gio/modules/libgio*.so "$R/gio-modules/" 2>/dev/null || true
+    cp "$GST_LIB"/gio/modules/libgio*.so "$R/gio-modules/" 2>/dev/null || true
 fi
 
 # --- GraphicsMagick ----------------------------------------------------------
-GMDIR="$(realpath "$BREW/opt/graphicsmagick")"
 mkdir -p "$R/GraphicsMagick"
-cp -R "$GMDIR/lib/GraphicsMagick/modules-Q16" "$R/GraphicsMagick/"
-cp -R "$GMDIR/lib/GraphicsMagick/config" "$R/GraphicsMagick/config"
-cp -R "$GMDIR/share/GraphicsMagick/config" "$R/GraphicsMagick/share-config"
+# Homebrew's loads its coders as modules; MacPorts' has them built in.
+if [ -d "$GM_LIB/modules-Q16" ]; then
+    cp -R "$GM_LIB/modules-Q16" "$R/GraphicsMagick/"
+fi
+cp -R "$GM_LIB/config" "$R/GraphicsMagick/config"
+cp -R "$GM_SHARE/config" "$R/GraphicsMagick/share-config"
 # Its module loader (libltdl) finds a coder through its .la file, which
 # names Homebrew's folder as installed=yes, libdir=...: libltdl would try
 # that folder first, and load Homebrew's coder wherever Homebrew has one.
@@ -173,9 +242,10 @@ find "$R/GraphicsMagick" -name '*.la' -exec sed -i '' -e "s/^installed=.*/instal
 # --- the app itself ----------------------------------------------------------
 VERSION="$(sed -n 's/.*return "\(.*\)";.*/\1/p' "$TREE/www/fppversion.php" | head -1)"
 SHORT="$(echo "$VERSION" | sed -E 's/^([0-9]+(\.[0-9x]+)*).*/\1/')"
-MINOS="$(sw_vers -productVersion | cut -d. -f1).0"
 sed -e "s|@VERSION@|${SHORT:-0}|" -e "s|@BUILD@|${VERSION:-0}|" -e "s|@MINOS@|$MINOS|" "$HERE/Info.plist" > "$C/Info.plist"
-clang -fobjc-arc -O2 -Wl,-headerpad_max_install_names -mmacosx-version-min="$MINOS" -framework Cocoa -o "$C/MacOS/FPP" "$HERE/Launcher.m"
+# shellcheck disable=SC2086 # ARCHFLAGS is a list of flags
+clang -fobjc-arc -O2 -Wl,-headerpad_max_install_names -mmacosx-version-min="$MINOS" $ARCHFLAGS \
+    -framework Cocoa -o "$C/MacOS/FPP" "$HERE/Launcher.m"
 
 # The icon: the web UI's app-icon.svg, which fills its 96x96 square, drawn
 # on macOS's icon grid (an 824-point body centred on a 1024 canvas) by
@@ -208,6 +278,26 @@ BAD="$(links_out)"
 
 # --- relocate and sign -------------------------------------------------------
 python3 -I "$HERE/bundle_macho.py" "$APP" --sign "$SIGN" --entitlements "$HERE/entitlements.plist"
+
+# Every program and library in the app for every architecture and for the
+# macOS the app says it runs on (LSMinimumSystemVersion): one built for a
+# newer macOS fails to load there, often only when a page first uses it.
+BAD=0
+while IFS= read -r f; do
+    for a in $ARCHS; do
+        # otool fails when the file has no such architecture: reported below.
+        m="$( (otool -arch "$a" -l "$f" 2> /dev/null || true) |
+            awk '/LC_BUILD_VERSION/ { b = 1 } b && /minos/ && m == "" { m = $2 } END { print m }')"
+        if [ -z "$m" ]; then
+            echo "  ${f#"$APP"/}: no $a" >&2
+            BAD=1
+        elif [ "$(printf '%s\n%s\n' "$m" "$MINOS" | sort -V | tail -1)" != "$MINOS" ]; then
+            echo "  ${f#"$APP"/}: $a needs macOS $m" >&2
+            BAD=1
+        fi
+    done
+done < <(find "$APP/Contents" -type f -print0 | xargs -0 file | awk -F: '/Mach-O/ && !/ \(for architecture / { print $1 }')
+[ "$BAD" = 0 ] || { echo "the files above do not run on macOS $MINOS ($ARCHS)" >&2; exit 1; }
 
 # --- notarize ----------------------------------------------------------------
 if [ "$NOTARIZE" = 1 ] && can_notarize; then

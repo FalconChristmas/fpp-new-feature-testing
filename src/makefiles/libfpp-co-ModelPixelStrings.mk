@@ -1,5 +1,5 @@
 OJBECTS_fpp_co_ModelPixelStrings_so += channeloutput/ModelPixelStrings.o
-LIBS_fpp_co_ModelPixelStrings_so=-lX11  -L. -lfpp -ljsoncpp
+LIBS_fpp_co_ModelPixelStrings_so=-L. -lfpp -ljsoncpp
 
 TARGETS += libfpp-co-ModelPixelStrings.$(SHLIB_EXT)
 OBJECTS_ALL+=$(OJBECTS_fpp_co_ModelPixelStrings_so)

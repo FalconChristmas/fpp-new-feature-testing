@@ -59,9 +59,14 @@ def load_commands(path):
     return ident, deps, rpaths
 
 
-HOMEBREW_LIBS = ['/opt/homebrew/lib']
-if os.path.isdir('/opt/homebrew/opt'):
-    HOMEBREW_LIBS += sorted(os.path.join('/opt/homebrew/opt', d, 'lib') for d in os.listdir('/opt/homebrew/opt'))
+# Where an @rpath reference is found: the dependency prefix build-deps.sh
+# made, when the app is built from one (build-app.sh --deps), else Homebrew.
+if os.environ.get('FPP_MACOS_DEPS'):
+    HOMEBREW_LIBS = [os.path.join(os.environ['FPP_MACOS_DEPS'], 'lib')]
+else:
+    HOMEBREW_LIBS = ['/opt/homebrew/lib']
+    if os.path.isdir('/opt/homebrew/opt'):
+        HOMEBREW_LIBS += sorted(os.path.join('/opt/homebrew/opt', d, 'lib') for d in os.listdir('/opt/homebrew/opt'))
 
 
 def resolve(dep, origin, rpaths):
@@ -180,11 +185,17 @@ def main():
     if bad:
         raise SystemExit('still outside the app:\n' + '\n'.join(bad[:40]))
 
-    # Sign: every Mach-O file first (deepest paths first), then the app.
+    # Sign: every Mach-O file first (deepest paths first), then the app.  The
+    # main executable (Contents/MacOS) is signed with the app, last: codesign
+    # treats signing it as signing the bundle, and checks that everything in
+    # it is signed already (an Intel slice the linker didn't sign is not).
     base = ['codesign', '--force', '--sign', sign]
     if sign != '-':
         base += ['--options', 'runtime', '--timestamp']
+    macos = os.path.join(app, 'Contents', 'MacOS')
     for f in sorted(files, key=lambda p: -p.count('/')):
+        if os.path.dirname(f) == macos:
+            continue
         extra = ['--entitlements', entitlements] if entitlements and sign != '-' and not f.endswith(('.dylib', '.so')) else []
         run(*base, *extra, f)
     run(*base, *(['--entitlements', entitlements] if entitlements and sign != '-' else []), app)

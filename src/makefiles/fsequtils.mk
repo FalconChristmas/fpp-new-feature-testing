@@ -11,7 +11,7 @@ ifeq '$(ARCH)' 'OSX'
 LIBS_fsequtils = \
 	-lcurl \
 	-ljsoncpp \
-    -lz $(HOMEBREW)/opt/zstd/lib/libzstd.a
+    -lz $(HOMEBREW)/lib/libzstd.a
 else
 LIBS_fsequtils = \
 	-lcurl \

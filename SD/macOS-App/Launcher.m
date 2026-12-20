@@ -134,6 +134,9 @@ static int portOf(NSString* url) {
     // PHP: the app's php.ini, and no scan of an installed PHP's conf.d.
     env[@"PHPRC"] = [self resource:@"php"];
     env[@"PHP_INI_SCAN_DIR"] = [self resource:@"php/conf.d"];
+    // Read by conf.d/extensions.ini, when the app's PHP loads its extensions
+    // as modules (build-app.sh).
+    env[@"FPP_PHP_EXTENSIONS"] = [self resource:@"php/extensions"];
     // GStreamer: only the app's plugins, its own scanner, and a registry in
     // the media folder (the app's folder may not be writable).
     env[@"GST_PLUGIN_SYSTEM_PATH_1_0"] = [self resource:@"gstreamer-1.0"];

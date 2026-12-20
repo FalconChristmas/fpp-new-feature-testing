@@ -1,0 +1,23 @@
+diff --git a/_resources/port1.0/group/gobject_introspection-1.0.tcl b/_resources/port1.0/group/gobject_introspection-1.0.tcl
+index 2409f909..6c27df51 100644
+--- a/_resources/port1.0/group/gobject_introspection-1.0.tcl
++++ b/_resources/port1.0/group/gobject_introspection-1.0.tcl
+@@ -109,11 +109,16 @@ proc gobject_introspection_pg::gobject_introspection_setup {} {
+             }
+         } else {
+             # muniversal PG 1.0 is being used
+-            global merger_build_args
++            global merger_build_args merger_build_env
+             foreach arch [option configure.universal_archs] {
+                 foreach tool {cc ld} {
+                     set env_var [gobject_introspection_pg::map_tool_to_environment_variable $tool]
+-                    lappend merger_build_args(${arch}) ${env_var}+="[muniversal_get_arch_flag ${arch}]"
++                    if {[string match *meson* [option configure.cmd]]} {
++                        # ninja takes no VAR+=value arguments (as for muniversal 1.1 above)
++                        lappend merger_build_env(${arch}) ${env_var}=[muniversal_get_arch_flag ${arch}]
++                    } else {
++                        lappend merger_build_args(${arch}) ${env_var}+="[muniversal_get_arch_flag ${arch}]"
++                    }
+                 }
+             }
+         }
