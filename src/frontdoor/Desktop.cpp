@@ -346,6 +346,23 @@ bool setUpDesktop(const DesktopOptions& options, DesktopSetup& setup, std::strin
     }
     setenv("PATH", path.c_str(), 1);
 
+    // The Content-Security-Policy.  The appliance generates it into FPP's own
+    // etc/ at each boot (ManageApacheContentPolicy.sh, from FPPINIT); FPP's
+    // files may not be writable here, so it goes in the media folder, named in
+    // FPP_CSP_FILE for this run and for the PHP that regenerates it later (a
+    // cape's vendor hosts, the override file).  The front door reads the file
+    // again whenever it changes.
+    setup.cspFile = run + "/apache2.csp";
+    setenv("FPP_CSP_FILE", setup.cspFile.c_str(), 1);
+    std::string generator = setup.tree + "/scripts/ManageApacheContentPolicy.sh";
+    int rc = runAndWait({ generator, "regenerate-norestart" }, 30);
+    if (rc != 0) {
+        // No jq (macOS before 15 ships none), most likely.  Pages are still
+        // served, without a policy, as they were before it was generated.
+        fprintf(stderr, "fpp-frontdoor: desktop: the Content-Security-Policy was not generated (%s exited %d)\n",
+                generator.c_str(), rc);
+    }
+
     // php-fpm, with a pool of the front door's own.
     std::string phpFpm = options.phpFpm.empty() ? findPhpFpm() : options.phpFpm;
     if (phpFpm.empty() || !isExecutable(phpFpm)) {

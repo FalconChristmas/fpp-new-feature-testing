@@ -55,6 +55,11 @@ int fppdRestarts();
 // ended if the front door is killed.  args[0] is the program.  -1 on failure.
 pid_t spawnChild(const std::vector<std::string>& args, const std::string& dir = "");
 
+// Runs a program as spawnChild() does and waits for it, up to timeoutSeconds
+// (then its process group is killed).  Its exit status, or -1 when it could
+// not be started, was killed or ran out of time.
+int runAndWait(const std::vector<std::string>& args, int timeoutSeconds);
+
 // The desktop app keeps a record of each child it starts, in dir: a file
 // named for its pid holding its program's path.  A front door that is killed
 // leaves its children running on macOS, which has no PDEATHSIG: an fppd that

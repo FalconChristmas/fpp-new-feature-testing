@@ -13,6 +13,11 @@ BINDIR=$(cd $(dirname $0) && pwd)
 # Path to your local CSP JSON override file
 JSON_FILE=$MEDIADIR"/config/csp_allowed_domains.json"
 
+# Where the generated policy goes: beside Apache's site config, which includes
+# it.  FPP's desktop app (fpp-frontdoor --desktop) serves FPP from files it
+# may not write, and names a file in the media folder instead.
+CSP_FILE="${FPP_CSP_FILE:-$FPPDIR/etc/apache2.csp}"
+
 # Default key values hard-coded to include in all configs, in the order the
 # header lists them.  A case statement rather than an associative array:
 # macOS's /bin/bash is 3.2, which has none, and there every key collapsed
@@ -85,7 +90,7 @@ add_domain() {
     key=$1
     domain=$2
     if [ $(key_exists "$key") = true ] && [ $(domain_exists "$key" "$domain") = null ]; then
-        jq --arg key "$key" --arg domain "$domain" '(.[$key] // []) |= . + [$domain]' $JSON_FILE > tmp.json && mv tmp.json $JSON_FILE
+        jq --arg key "$key" --arg domain "$domain" '(.[$key] // []) |= . + [$domain]' "$JSON_FILE" > "${JSON_FILE}.tmp" && mv "${JSON_FILE}.tmp" "$JSON_FILE"
         echo "Domain '$domain' added under '$key'."
     else
         echo "Domain '$domain' already exists under '$key' or key doesn't exist."
@@ -97,7 +102,7 @@ remove_domain() {
     key=$1
     domain=$2
     if [ $(key_exists "$key") = true ] && [ $(domain_exists "$key" "$domain") != null ]; then
-        jq --arg key "$key" --arg domain "$domain" '(.[$key] // []) |= map(select(. != $domain))' $JSON_FILE > tmp.json && mv tmp.json $JSON_FILE
+        jq --arg key "$key" --arg domain "$domain" '(.[$key] // []) |= map(select(. != $domain))' "$JSON_FILE" > "${JSON_FILE}.tmp" && mv "${JSON_FILE}.tmp" "$JSON_FILE"
         echo "Domain '$domain' removed from '$key'."
     else
         echo "Domain '$domain' doesn't exist under '$key' or key doesn't exist."
@@ -360,7 +365,9 @@ generate_csp() {
     # has to be listed: the second exists for when the first is rate limiting.
     CSP_HEADER_LOOKUP=$(echo "$CSP_HEADER" | sed 's|\(connect-src [^;]*\)|\1 https://ipapi.co https://ipwho.is|')
 
-    cat <<EOL > $FPPDIR/etc/apache2.csp
+    # Written beside it and renamed over it: the front door reads it again
+    # when it changes, and must not see half of it.
+    cat <<EOL > "${CSP_FILE}.tmp"
 <IfModule mod_headers.c>
     Header set Content-Security-Policy "$CSP_HEADER"
     <LocationMatch "^/(initialSetup|settings|settings-localization)\.php\$">
@@ -368,6 +375,7 @@ generate_csp() {
     </LocationMatch>
 </IfModule>
 EOL
+    mv "${CSP_FILE}.tmp" "$CSP_FILE"
     echo "CSP header generated."
 }
 

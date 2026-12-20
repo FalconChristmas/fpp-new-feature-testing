@@ -215,6 +215,32 @@ pid_t spawnChild(const std::vector<std::string>& args, const std::string& dir) {
     return pid;
 }
 
+int runAndWait(const std::vector<std::string>& args, int timeoutSeconds) {
+    pid_t pid = spawnChild(args);
+    if (pid < 0) {
+        return -1;
+    }
+    int st = 0;
+    for (int waited = 0;; waited += 100) {
+        pid_t r = waitpid(pid, &st, WNOHANG);
+        if (r == pid) {
+            break;
+        }
+        if (r < 0 && errno != EINTR) {
+            forget(pid);
+            return -1;
+        }
+        if (waited >= timeoutSeconds * 1000) {
+            kill(-pid, SIGKILL);
+            reap(pid);
+            return -1;
+        }
+        usleep(100 * 1000);
+    }
+    forget(pid);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
 namespace {
 
 int pauseSeconds(int crashes) {

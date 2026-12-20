@@ -40,6 +40,7 @@ struct DesktopSetup {
     std::string fppd;      // for --run-fppd
     int port = 80;         // the port the UI is on, and now the HTTPPort setting
     std::string portNote;  // why it isn't the one asked for or saved, if it isn't
+    std::string cspFile;   // the generated Content-Security-Policy, in the media folder
 };
 
 // A setting from FPP's settings file (key = "value" lines), or "" when it is

@@ -1011,6 +1011,7 @@ int main(int argc, char** argv) {
     bool listenGiven = false;
     DesktopOptions desktopOptions;
     desktopOptions.argv0 = argv[0];
+    std::string cspFile; // the desktop's own; else the one beside the site config
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&]() -> std::string {
@@ -1080,6 +1081,7 @@ int main(int argc, char** argv) {
             cfg.php = Endpoint::parse("unix:" + setup.phpSocket);
         }
         cfg.port = setup.port;
+        cspFile = setup.cspFile;
         if (!noFppd && cfg.runFppd.program.empty()) {
             cfg.runFppd.program = setup.fppd;
         }
@@ -1118,7 +1120,7 @@ int main(int argc, char** argv) {
     // The /proxy rules are Apache's own, from the site config beside www.
     setProxySiteConfig(cfg.www.substr(0, cfg.www.rfind('/') + 1) + "etc/apache2.site");
     registerWebSocketProxy(cfg.fppdHost, cfg.fppdPort, cfg.media);
-    setCspFile(cfg.www.substr(0, cfg.www.rfind('/') + 1) + "etc/apache2.csp");
+    setCspFile(!cspFile.empty() ? cspFile : cfg.www.substr(0, cfg.www.rfind('/') + 1) + "etc/apache2.csp");
     setMediaDir(cfg.media);
     a.registerPreSendingAdvice([](const HttpRequestPtr& req, const HttpResponsePtr& resp) { addSecurityHeaders(req, resp); });
     // Uploads go to PHP whole (media files can be large); bodies above 1 MB
