@@ -24,6 +24,7 @@
 #include <icmpapi.h>
 #include <tlhelp32.h>
 #include <psapi.h>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <atomic>
@@ -2442,6 +2443,16 @@ int fnmatch(const char* p, const char* s, int flags) {
 }
 
 } // extern "C"
+
+std::string fpp_busybox_path() {
+    std::string p = narrow(busybox().c_str());
+    std::replace(p.begin(), p.end(), '\\', '/');
+    return p;
+}
+
+int fpp_open_url(const char* url) {
+    return (INT_PTR)ShellExecuteW(nullptr, L"open", wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32 ? 0 : -1;
+}
 
 std::string fpp_program_of(pid_t pid) {
     std::string p;

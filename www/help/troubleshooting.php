@@ -9,7 +9,7 @@
 
 <h4>Tabs and platform filtering</h4>
 <ul>
-    <li><b>Group tabs</b> — Built from <code>troubleshoot-commands.json</code> via <code>LoadTroubleShootingCommands()</code>. Each group has an ID, a display title (<code>grpDisplayTitle</code>) and a description (<code>grpDescription</code>). Only groups whose <code>platforms</code> intersect with <code>['all', current Platform]</code> are rendered.</li>
+    <li><b>Group tabs</b> — Built from <code>troubleshoot-commands.json</code> via <code>LoadTroubleShootingCommands()</code>. Each group has an ID, a display title (<code>grpDisplayTitle</code>) and a description (<code>grpDescription</code>). Only groups whose <code>platforms</code> intersect with <code>['all', current Platform]</code> are rendered. On Windows, only the groups that name Windows are: the others are for Linux and macOS.</li>
     <li><b>First tab auto-active</b> — The first matching group is shown with <code>active</code>/<code>show</code>. Switching tabs via Bootstrap pills triggers that group’s <code>dispTroubleTab{ID}()</code> which fires one <code>GET troubleshootingHelper.php?key={commandKey}</code> per command in the group that matches the platform. Results stream in as they arrive; the hash-based tab anchor is handled to jump to the correct pane.</li>
     <li><b>Hot links</b> (inside each group’s backdrop, before the results) — A wrapping flex row of links to every command’s anchor in that group: <code>&lt;a href="#header_{commandKey}"&gt;Title&lt;/a&gt;</code> paired with a compact status badge (see below). Rendered into <code>#troubleshooting-hot-links-{group}</code>.</li>
 </ul>

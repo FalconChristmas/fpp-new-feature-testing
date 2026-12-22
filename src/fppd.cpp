@@ -833,14 +833,8 @@ static bool IsManualCrashReport(const char* path) {
     return len >= 11 && strcmp(path + len - 11, "-manual.zip") == 0;
 }
 
-// crashes/fpp-<type>-<version>-<uuid>-<time><suffix>.zip, relative to the media directory
-static void CrashReportName(char* zfName, size_t zfLen, const char* suffix) {
-    char tbuffer[32];
-    time_t rawtime;
-    time(&rawtime);
-    struct tm timeinfo;
-    localtime_r(&rawtime, &timeinfo);
-    strftime(tbuffer, sizeof(tbuffer), "%Y-%m-%d_%H-%M-%S", &timeinfo);
+// fpp-<type>-<version>-<uuid>
+static void CrashReportPrefix(char* prefix, size_t len) {
 #ifdef PLATFORM_ARMBIAN
     char sysType[] = "Armbian";
 #elif defined(PLATFORM_BBB)
@@ -871,7 +865,20 @@ static void CrashReportName(char* zfName, size_t zfLen, const char* suffix) {
         }
     }
     safeUUID[uuidLen] = '\0';
-    snprintf(zfName, zfLen, "crashes/fpp-%s-%s-%s-%s%s.zip", sysType, getFPPVersion(), safeUUID, tbuffer, suffix);
+    snprintf(prefix, len, "fpp-%s-%s-%s", sysType, getFPPVersion(), safeUUID);
+}
+
+// crashes/<prefix>-<time><suffix>.zip, relative to the media directory
+static void CrashReportName(char* zfName, size_t zfLen, const char* suffix) {
+    char tbuffer[32];
+    time_t rawtime;
+    time(&rawtime);
+    struct tm timeinfo;
+    localtime_r(&rawtime, &timeinfo);
+    strftime(tbuffer, sizeof(tbuffer), "%Y-%m-%d_%H-%M-%S", &timeinfo);
+    char prefix[224];
+    CrashReportPrefix(prefix, sizeof(prefix));
+    snprintf(zfName, zfLen, "crashes/%s-%s%s.zip", prefix, tbuffer, suffix);
 }
 
 #ifndef PLATFORM_WINDOWS // win32/WinCrash.cpp
@@ -1117,7 +1124,7 @@ static void handleCrash(int s, siginfo_t* si, void* ctx) {
             constexpr unsigned int kReportScriptSec = 300;
             constexpr unsigned int kUploadSec = 90;
             alarm(kReportScriptSec + 15 + (crashLog >= 1 ? kUploadSec : 0));
-            std::string scriptCmd = getFPPDDir("/scripts/generate_crash_report") + " " +
+            std::string scriptCmd = "\"" + getFPPDDir("/scripts/generate_crash_report") + "\" " +
                                     std::to_string(crashLog == 0 ? 3 : crashLog) + " " + zfName;
             if (FileExists("/usr/bin/timeout")) {
                 scriptCmd = "/usr/bin/timeout -k 10 " + std::to_string(kReportScriptSec) + " " + scriptCmd;
@@ -1245,10 +1252,13 @@ static std::string ManualCrashReportCallback(std::string& error) {
     // "manual" leaves out the last crash's /tmp files.  A hung script would hold
     // the lock until fppd restarts.  Four minutes lets a Pi Zero on a slow SD card
     // finish; the timeout also answers inside PHP's 270s.
-    std::string cmd = getFPPDDir("/scripts/generate_crash_report") + " 3 '" + tmpPath + "' manual";
+    std::string cmd = "\"" + getFPPDDir("/scripts/generate_crash_report") + "\" 3 '" + tmpPath + "' manual";
     if (FileExists("/usr/bin/timeout")) {
         cmd = "/usr/bin/timeout -k 10 240 " + cmd;
     }
+#ifdef PLATFORM_WINDOWS
+    cmd = "timeout -k 10 240 " + cmd; // busybox's
+#endif
     // The script lists this process's open descriptors by kind.
     cmd = "FPPD_PID=" + std::to_string(getpid()) + " " + cmd;
     system(cmd.c_str());
@@ -1298,7 +1308,18 @@ static std::string ManualCrashReportCallback(std::string& error) {
 
 bool setupExceptionHandlers() {
 #ifdef PLATFORM_WINDOWS
-    InstallWindowsCrashHandler(getFPPMediaDir("/crashes"), []() {
+    InstallWindowsCrashHandler(getFPPMediaDir(), [](int contextFd, int ringFd, unsigned long exception, const void* address) {
+        // What handleCrash() records from inside fppd, and split as there: the
+        // log ring goes only where the logs do.
+        CrashLogRingFreeze();
+        PlaylistDumpCrashState(contextFd);
+        safeWrite(contextFd, "Main loop phase: ");
+        safeWrite(contextFd, GetMainLoopPhase());
+        safeWrite(contextFd, "\n");
+        if (ringFd >= 0) {
+            CrashLogRingDump(ringFd);
+        }
+        LogErr(VB_ALL, "Crash handler called in thread %lu:  exception=0x%08lx addr=%p\n", GetCurrentThreadId(), exception, address);
         runMainFPPDLoop = 0;
         WarningHolder::WriteCrashedWarningsFile(1, "FPPD has crashed.  Check crash reports.");
     });
@@ -1654,6 +1675,13 @@ int main(int argc, char* argv[]) {
         ExitWithoutTeardown(1);
 
     LoadSettings(argv[0]);
+#ifdef PLATFORM_WINDOWS
+    {
+        char prefix[224];
+        CrashReportPrefix(prefix, sizeof(prefix));
+        SetCrashReportName(getFPPMediaDir(), prefix);
+    }
+#endif
 
     // Align runtime audio library backend defaults with configured FPP backend.
     // This is a safety net in case the service env file is stale/missing.
@@ -1674,6 +1702,9 @@ int main(int argc, char* argv[]) {
     // Initialize Magick, but we don't want the Magick signal handlers as they interfere with our own
     MagickLib::InitializeMagickEx(nullptr, MAGICK_OPT_NO_SIGNAL_HANDER, nullptr);
     Magick::InitializeMagick(NULL);
+#ifdef PLATFORM_WINDOWS
+    KeepWindowsCrashHandler();
+#endif
     // Cap the size of any image decoded in fppd (overlay image uploads over
     // HTTP, Image effects, playlist images, virtual display backgrounds).
     // GraphicsMagick allocates whatever the image header asks for: a 1 MB PNG
@@ -1878,6 +1909,9 @@ int main(int argc, char* argv[]) {
 
     multiSync->WriteRuntimeInfoFile();
 
+#ifdef PLATFORM_WINDOWS
+    KeepWindowsCrashHandler(); // GStreamer's and the plugins' libraries are in now
+#endif
     MainLoop();
     // DISABLED: Stats collected while fppd is shutting down
     // incomplete and cause problems with summary

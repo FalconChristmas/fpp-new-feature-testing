@@ -7,7 +7,10 @@ $skipJSsettings = 1;
 require_once 'config.php';
 require_once 'common.php';
 
-putenv("PATH=/bin:/usr/bin:/sbin:/usr/sbin");
+if (!PlatformIsDesktopOS()) {
+    // The desktop apps' own PATH finds the programs they ship.
+    putenv("PATH=/bin:/usr/bin:/sbin:/usr/sbin");
+}
 
 $rtcDevice = "/dev/rtc0";
 $i2cDevice = "1";

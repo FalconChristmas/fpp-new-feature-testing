@@ -1037,6 +1037,181 @@
                     "format": "html"
                 }
             }
+        },
+        "WinSystem": {
+            "grpDisplayTitle": "Windows",
+            "grpDescription": "The PC and its version of Windows",
+            "platforms": [
+                "Windows"
+            ],
+            "commands": {
+                "WinVersion": {
+                    "title": "Windows Version",
+                    "description": "Memory is in KB",
+                    "cmd": "powershell -NoProfile -NonInteractive -Command \"Get-CimInstance Win32_OperatingSystem | Format-List Caption,Version,OSArchitecture,LastBootUpTime,TotalVisibleMemorySize,FreePhysicalMemory | Out-String -Width 160\"",
+                    "platforms": [
+                        "Windows"
+                    ]
+                },
+                "WinHardware": {
+                    "title": "Processor and Graphics",
+                    "description": "",
+                    "cmd": "powershell -NoProfile -NonInteractive -Command \"Get-CimInstance Win32_Processor | Format-List Name,NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed,LoadPercentage | Out-String -Width 160\"; powershell -NoProfile -NonInteractive -Command \"Get-CimInstance Win32_VideoController | Format-List Name,DriverVersion,CurrentHorizontalResolution,CurrentVerticalResolution | Out-String -Width 160\"",
+                    "platforms": [
+                        "Windows"
+                    ]
+                },
+                "WinDrives": {
+                    "title": "Drives",
+                    "description": "Sizes are in bytes",
+                    "cmd": "powershell -NoProfile -NonInteractive -Command \"Get-Volume | Format-Table DriveLetter,FileSystem,DriveType,HealthStatus,SizeRemaining,Size | Out-String -Width 160\"",
+                    "platforms": [
+                        "Windows"
+                    ]
+                },
+                "WinSleep": {
+                    "title": "Sleep Settings",
+                    "description": "A PC that goes to sleep stops the show. Seconds until it does, in hexadecimal, on mains (AC) and battery (DC) power; 0 is never",
+                    "cmd": "powercfg /getactivescheme; powercfg /query SCHEME_CURRENT SUB_SLEEP STANDBYIDLE",
+                    "platforms": [
+                        "Windows"
+                    ]
+                },
+                "WinTime": {
+                    "title": "Clock",
+                    "description": "Whether Windows keeps the clock right",
+                    "cmd": "date; w32tm /query /status",
+                    "platforms": [
+                        "Windows"
+                    ]
+                }
+            }
+        },
+        "WinNetwork": {
+            "grpDisplayTitle": "Networking",
+            "grpDescription": "The network connections of this PC",
+            "platforms": [
+                "Windows"
+            ],
+            "commands": {
+                "WinAdapters": {
+                    "title": "Adapters",
+                    "description": "",
+                    "cmd": "powershell -NoProfile -NonInteractive -Command \"Get-NetAdapter | Format-Table InterfaceIndex,InterfaceDescription,Status,LinkSpeed | Out-String -Width 160\"",
+                    "platforms": [
+                        "Windows"
+                    ]
+                },
+                "WinIPConfig": {
+                    "title": "Addresses",
+                    "description": "",
+                    "cmd": "ipconfig /all",
+                    "platforms": [
+                        "Windows"
+                    ],
+                    "pii": true
+                },
+                "WinProfiles": {
+                    "title": "Public or Private",
+                    "description": "The firewall lets in less on a Public network",
+                    "cmd": "powershell -NoProfile -NonInteractive -Command \"Get-NetConnectionProfile | Format-Table InterfaceIndex,NetworkCategory,IPv4Connectivity | Out-String -Width 160\"",
+                    "platforms": [
+                        "Windows"
+                    ]
+                },
+                "WinRoutes": {
+                    "title": "Routing",
+                    "description": "",
+                    "cmd": "powershell -NoProfile -NonInteractive -Command \"Get-NetRoute -AddressFamily IPv4 | Format-Table InterfaceIndex,DestinationPrefix,NextHop,RouteMetric | Out-String -Width 160\"",
+                    "platforms": [
+                        "Windows"
+                    ]
+                },
+                "WinInternet": {
+                    "title": "Internet Access",
+                    "description": "",
+                    "cmd": "curl -S -s -o NUL -m 5 https://github.com/FalconChristmas/fpp/blob/master/README.md && echo \"Internet Access: OK\" || echo \"Internet Access: FAILED\"",
+                    "platforms": [
+                        "Windows"
+                    ]
+                }
+            }
+        },
+        "WinDevices": {
+            "grpDisplayTitle": "Sound, Serial and USB",
+            "grpDescription": "The devices Windows has found",
+            "platforms": [
+                "Windows"
+            ],
+            "commands": {
+                "WinSound": {
+                    "title": "Sound Devices",
+                    "description": "",
+                    "cmd": "powershell -NoProfile -NonInteractive -Command \"Get-CimInstance Win32_SoundDevice | Format-Table Name,Status | Out-String -Width 160\"",
+                    "platforms": [
+                        "Windows"
+                    ]
+                },
+                "WinSerial": {
+                    "title": "Serial Ports",
+                    "description": "USB to serial and DMX adapters are here once their driver is installed",
+                    "cmd": "powershell -NoProfile -NonInteractive -Command \"Get-PnpDevice -PresentOnly -Class Ports -ErrorAction SilentlyContinue | Format-Table Status,FriendlyName | Out-String -Width 160; exit 0\"",
+                    "platforms": [
+                        "Windows"
+                    ]
+                },
+                "WinUSB": {
+                    "title": "USB Devices",
+                    "description": "",
+                    "cmd": "powershell -NoProfile -NonInteractive -Command \"Get-PnpDevice -PresentOnly -Class USB -ErrorAction SilentlyContinue | Format-Table Status,FriendlyName | Out-String -Width 160\"",
+                    "platforms": [
+                        "Windows"
+                    ]
+                }
+            }
+        },
+        "WinFPP": {
+            "grpDisplayTitle": "FPP",
+            "grpDescription": "The parts of FPP that are running, and its plugins",
+            "platforms": [
+                "Windows"
+            ],
+            "commands": {
+                "WinProcesses": {
+                    "title": "FPP Processes",
+                    "description": "",
+                    "cmd": "powershell -NoProfile -NonInteractive -Command \"Get-Process fppd,fpp-frontdoor,fpp-crashreport,php-cgi -ErrorAction SilentlyContinue | Format-Table Name,Id,StartTime,CPU,HandleCount,WorkingSet64 | Out-String -Width 160\"",
+                    "platforms": [
+                        "Windows"
+                    ]
+                },
+                "WinPHP": {
+                    "title": "PHP",
+                    "description": "",
+                    "cmd": "php -v; php -m",
+                    "platforms": [
+                        "Windows"
+                    ]
+                },
+                "WinPluginHistory": {
+                    "title": "Plugin Install History",
+                    "description": "Every plugin install, update and uninstall on this PC, oldest first",
+                    "cmd": "php \"[[fppDir]]/scripts/plugin_history.php\"",
+                    "platforms": [
+                        "Windows"
+                    ],
+                    "manualCrashReportCmd": "php \"[[fppDir]]/scripts/plugin_history.php\" --summary",
+                    "pii": true
+                },
+                "WinPluginLeftovers": {
+                    "title": "Settings from Removed Plugins",
+                    "description": "Settings and data files of plugins that are no longer installed",
+                    "cmd": "php \"[[fppDir]]/scripts/plugin_history.php\" --leftovers",
+                    "platforms": [
+                        "Windows"
+                    ]
+                }
+            }
         }
     }
 }

@@ -471,7 +471,7 @@ function ManualCrashReportBaseName()
 
     // fppd's compile-time platform names
     $platforms = array('Raspberry Pi' => 'Pi', 'BeagleBone Black' => 'BBB', 'BeagleBone 64' => 'BB64',
-        'Armbian' => 'Armbian', 'Debian' => 'Debian', 'Docker' => 'Docker', 'MacOS' => 'MacOS');
+        'Armbian' => 'Armbian', 'Debian' => 'Debian', 'Docker' => 'Docker', 'MacOS' => 'MacOS', 'Windows' => 'Windows');
     $platform = isset($platforms[$settings['Platform']]) ? $platforms[$settings['Platform']] : 'Unknown';
     $uuid = substr(preg_replace('/[^A-Za-z0-9._-]/', '', getSystemUUID()), 0, 63);
     // The system's local time, as fppd uses

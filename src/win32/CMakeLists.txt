@@ -59,13 +59,21 @@ include_directories(SYSTEM
     "${FPP_DEPS}/gstreamer/include/taglib"
     "${FPP_DEPS}/gstreamer/include")
 link_directories("${FPP_DEPS}/lib" "${FPP_DEPS}/gstreamer/lib")
-link_libraries(ws2_32 iphlpapi advapi32 ole32 uuid dbghelp psapi user32 winmm)
+link_libraries(ws2_32 iphlpapi advapi32 shell32 ole32 uuid dbghelp psapi user32 winmm)
 
 # fppversion.sh rewrites its files only when the version changed.
 add_custom_target(fppversion
     COMMAND "${FPP_DEPS}/bin/busybox.exe" sh fppversion.sh .
     WORKING_DIRECTORY "${SRC}"
     BYPRODUCTS "${SRC}/fppversion.c" "${SRC}/fppversion_defines.h")
+# The limits the web pages take from Sequence.h.
+set(FPPDEFINES "${SRC}/../www/fppdefines.php")
+add_custom_command(OUTPUT "${FPPDEFINES}"
+    COMMAND "${FPP_DEPS}/php/php.exe" -n -d short_open_tag=1 fppdefines.php > "${FPPDEFINES}.new"
+    COMMAND "${CMAKE_COMMAND}" -E rename "${FPPDEFINES}.new" "${FPPDEFINES}"
+    DEPENDS "${SRC}/fppdefines.php" "${SRC}/Sequence.h"
+    WORKING_DIRECTORY "${SRC}" VERBATIM)
+add_custom_target(fppdefines ALL DEPENDS "${FPPDEFINES}")
 
 function(fpp_program NAME)
     list(TRANSFORM ARGN PREPEND "${SRC}/")
@@ -292,11 +300,17 @@ fpp_program(fpp
     log.cpp
     settings.cpp
     win32/WinAudio.cpp
-    win32/WinCrash.cpp
     win32/WinPosix.cpp
     win32/WinSerial.cpp
 )
 target_link_libraries(fpp jsoncpp curl)
+
+# Started by fppd, to report it if it crashes.  Nothing of fppd's in it.
+fpp_program(fpp-crashreport
+    win32/WinCrashReport.cpp
+    win32/WinPosix.cpp
+)
+target_link_libraries(fpp-crashreport version)
 
 fpp_program(fpp-frontdoor
     frontdoor/Compress.cpp

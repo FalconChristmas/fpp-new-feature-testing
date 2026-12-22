@@ -485,6 +485,10 @@ pid_t fpp_spawn(const char* path, char* const argv[], char* const envp[], const 
 #include <string>
 // The program a process runs, or "".
 std::string fpp_program_of(pid_t pid);
+// The busybox.exe scripts run in, "" if there is none.
+std::string fpp_busybox_path();
+// Opens a page in the user's browser.
+int fpp_open_url(const char* url);
 extern "C" {
 #endif
 
