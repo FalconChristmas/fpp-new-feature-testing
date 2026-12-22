@@ -109,6 +109,7 @@ HC_Warnings() {
     local status="pass"
     local message=""
     local WARNING_FILE="${FPPDIR}/www/warnings.json"
+    [ -z "${FPP_DESKTOP:-}" ] || WARNING_FILE="${MEDIADIR}/tmp/warnings.json"
 
     if ! command -v jq &>/dev/null; then
         status="fail"

@@ -56,6 +56,7 @@ struct Config {
     std::string listen = "0.0.0.0";
     int port = 0; // 0: the HTTPPort setting (see main)
     Endpoint php = Endpoint::parse("unix:/run/php/php8.4-fpm.sock");
+    std::string phpKey;
     std::string fppdHost = "127.0.0.1";
     int fppdPort = 32322;
     int threads = 4;
@@ -472,6 +473,9 @@ void runPhp(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&
             const std::string& scriptName, const std::string& pathInfo, const std::string& queryString, HeaderList extras) {
     setAnswerFile(req, script);
     HeaderList params = cgiParams(req, script, scriptName, pathInfo, queryString);
+    if (!cfg.phpKey.empty()) {
+        params.emplace_back("FPP_FRONTDOOR_KEY", cfg.phpKey);
+    }
     bool head = req->isHead();
     // Relay gives an answer with no lifetime of its own max-age=0, as
     // ExpiresDefault does.
@@ -1083,7 +1087,8 @@ int main(int argc, char** argv) {
         cfg.www = setup.www;
         cfg.media = setup.media;
         if (!phpGiven) {
-            cfg.php = Endpoint::parse("unix:" + setup.phpSocket);
+            cfg.php = Endpoint::parse(setup.phpEndpoint);
+            cfg.phpKey = setup.phpKey;
         }
         cfg.port = setup.port;
         cspFile = setup.cspFile;
@@ -1132,6 +1137,10 @@ int main(int argc, char** argv) {
     // wait in a temporary file rather than in memory.
     a.setClientMaxBodySize((size_t)64 * 1024 * 1024 * 1024);
     a.setClientMaxMemoryBodySize(1024 * 1024);
+    if (getenv("FPP_DESKTOP")) {
+        // Else "uploads" in the current directory, wherever that is
+        a.setUploadPath(cfg.media + "/tmp/frontdoor/http");
+    }
     a.enableServerHeader(false);
     // Compression is the front door's own (Compress.h), as Apache's.
     a.enableGzip(false);
@@ -1173,10 +1182,10 @@ int main(int argc, char** argv) {
             }
         });
     }
-    a.run();
 #ifdef PLATFORM_WINDOWS
     fpp_on_terminate([]() { app().quit(); });
 #endif
+    a.run();
     // drogon quits on SIGTERM and SIGINT; fppd goes with the front door.
     stopSupervisor();
     return 0;

@@ -285,7 +285,7 @@
     var SPIDevices = new Array();
     <?
     $hasSPI = false;
-    foreach (scandir("/dev/") as $fileName) {
+    foreach (DeviceNames() as $fileName) {
         // GenericSPI and SPIws2801 drive /dev/spidev0.x only (SPIUtils).  On a Pi
         // any other spidev -- fpp-spi1-nopins's spidev1.0, whose pins nothing
         // muxes until a plugin calls configPin("spi"), or the Pi 5's spidev10.0
@@ -305,13 +305,14 @@
             echo "SerialDevices['$label'] = '$label';\n";
         }
     }
-    foreach (scandir("/dev/") as $fileName) {
+    foreach (DeviceNames() as $fileName) {
         if (
             (preg_match("/^ttySC?[0-9]+/", $fileName)) ||
             (preg_match("/^ttyACM[0-9]+/", $fileName)) ||
             (preg_match("/^ttyO[0-9]/", $fileName)) ||
             (preg_match("/^ttyAMA[0-9]+/", $fileName)) ||
-            (preg_match("/^ttyUSB[0-9]+/", $fileName))
+            (preg_match("/^ttyUSB[0-9]+/", $fileName)) ||
+            (preg_match("/^COM[0-9]+$/", $fileName))
         ) {
             echo "SerialDevices['$fileName'] = '$fileName';\n";
         }
@@ -379,7 +380,7 @@
     var I2CDevices = new Array();
     <?
     $hasI2C = false;
-    foreach (scandir("/dev/") as $fileName) {
+    foreach (DeviceNames() as $fileName) {
         if (preg_match("/^i2c-[0-9]/", $fileName)) {
             echo "I2CDevices['$fileName'] = '$fileName';\n";
             $hasI2C = true;

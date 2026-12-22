@@ -94,7 +94,7 @@ function validationFileExists($dir, $name, $allowDir = false)
     if ($name === '') {
         return false;
     }
-    $path = (substr($name, 0, 1) == '/') ? $name : $dir . '/' . $name;
+    $path = IsAbsolutePath($name) ? $name : $dir . '/' . $name;
     return is_file($path) || ($allowDir && is_dir($path));
 }
 
@@ -105,7 +105,7 @@ function validationFileExists($dir, $name, $allowDir = false)
 function validationMediaExists($name)
 {
     global $settings;
-    if (substr($name, 0, 1) == '/') {
+    if (IsAbsolutePath($name)) {
         return is_file($name);
     }
     return validationFileExists($settings['musicDirectory'], $name) ||

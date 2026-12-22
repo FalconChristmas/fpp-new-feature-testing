@@ -276,7 +276,7 @@ function list_plugin_entries($menu)
             // lives under this path, so while it is missing nothing saves: not a
             // setting, not a playlist, not an upload.  Each banner says what is
             // wrong and the evidence for it (common/mediaDiagnose.inc.php).
-            if (!is_dir($mediaDirectory) || $mediaDirectory == "" || $mediaDirectory[0] != '/') {
+            if (!is_dir($mediaDirectory) || !IsAbsolutePath($mediaDirectory)) {
                 $mediaWhy = MediaDirectoryProblem($mediaDirectory, $mediaRootRaw, $mediaDirectoryMkdirError);
                 ?>
                 <div class="alert alert-danger"><b>WARNING:</b> the media directory <?= htmlspecialchars(MediaDiagnoseShow(is_string($mediaRootRaw) ? trim($mediaRootRaw) : $mediaDirectory)) ?> does not
@@ -398,10 +398,10 @@ function list_plugin_entries($menu)
                 Firefox, or
                 Edge is strongly recommended.</div>
             <?
-            // Not offered where no reboot is pending or possible: on macOS FPP is
+            // Not offered where no reboot is pending or possible: on a desktop FPP is
             // not what owns the machine's boot, nothing consumes or clears the
             // flag, and the button would restart the developer's desktop.
-            if ($settings['Platform'] != 'MacOS') {
+            if (!PlatformIsDesktopOS()) {
                 ?>
                 <div id='rebootFlag' class="alert detract"><div class="d-flex flex-wrap align-items-center gap-2"><span>Base configuration has changed. Reboot
                         Required</span><span><input name="btnReboot" onClick="Reboot();" type="button"

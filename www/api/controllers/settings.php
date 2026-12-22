@@ -383,7 +383,8 @@ function PutSetting()
         //inline - slow, but a settings change should never silently lose its
         //restore point.
         $curl = '';
-        foreach (array('/usr/bin/curl', '/bin/curl', '/usr/local/bin/curl', '/opt/homebrew/bin/curl') as $candidate) {
+        foreach (array('/usr/bin/curl', '/bin/curl', '/usr/local/bin/curl', '/opt/homebrew/bin/curl',
+            getenv('SystemRoot') . '/System32/curl.exe') as $candidate) {
             if (is_executable($candidate)) {
                 $curl = $candidate;
                 break;

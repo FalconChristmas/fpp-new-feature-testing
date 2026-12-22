@@ -1,4 +1,14 @@
 <?php
+// Before config.php, which uses them, whichever of the two a page loads first.
+/** proc_open()'s name for the null device. */
+define('NULL_DEVICE', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null');
+// For proc_open(), where the output is read without waiting for it (stream_select()
+// and stream_set_blocking()): PHP does neither for a pipe on Windows.
+define('OUTPUT_PIPE', PHP_OS_FAMILY === 'Windows' ? array('socket') : array('pipe', 'w'));
+
+/** Where PHP keeps files that need not outlive the computer's next start. */
+define('TEMP_DIR', PHP_OS_FAMILY === 'Windows' ? str_replace('\\', '/', sys_get_temp_dir()) : '/tmp');
+
 require_once "config.php";
 
 function check($var, $var_name = "", $function_name = "")
@@ -14,6 +24,49 @@ function check($var, $var_name = "", $function_name = "")
         error_log("WARNING: Variable '$var_name' in function '$function_name' was empty");
     }
 
+}
+
+/**
+ * Whether $path is absolute: "/x", and on Windows "C:/x" or "C:\x".
+ *
+ * @param mixed $path
+ * @return bool
+ */
+function IsAbsolutePath($path)
+{
+    if (!is_string($path) || $path === '') {
+        return false;
+    }
+    if (PHP_OS_FAMILY === 'Windows') {
+        return preg_match('#^[A-Za-z]:[/\\\\]#', $path) === 1;
+    }
+    return $path[0] === '/';
+}
+
+/**
+ * Whether FPP is a program on someone's computer (macOS or Windows) rather than
+ * what a player runs: it does not own the network, the clock, the services or
+ * the reboot button, and cannot use sudo.
+ *
+ * @return bool
+ */
+function PlatformIsDesktopOS()
+{
+    global $settings;
+    return in_array($settings['Platform'] ?? '', array('MacOS', 'Windows'), true);
+}
+
+/**
+ * A shell command line in the form proc_open() needs to run it in FPP's shell:
+ * itself, or on Windows, where PHP would give it to cmd.exe, the arguments that
+ * run it in busybox (common/windowsShell.inc.php).
+ *
+ * @param string $command
+ * @return string|array
+ */
+function ShellCommand($command)
+{
+    return function_exists('FPPWindowsShellCommand') ? FPPWindowsShellCommand($command) : $command;
 }
 
 /**
@@ -1105,6 +1158,10 @@ function SetAudioOutput($card)
         $cardNum = ctype_digit((string) $card) ? (string) $card : '0';
     }
 
+    if (PlatformIsDesktopOS()) {
+        return; // no ALSA there
+    }
+
     if ($cardNum != 0 && file_exists("/proc/asound/card$cardNum")) {
         exec($SUDO . " sed -i 's/card [0-9]/card " . $cardNum . "/' /root/.asoundrc", $output, $return_val);
         unset($output);
@@ -1383,6 +1440,12 @@ function LoadTroubleShootingCommands()
             $troubleshootingCommandGroupsRaw = $data["CommandGroups"];
             //filter for only current platform commands
             $troubleshootingCommandGroups = $troubleshootingCommandGroupsRaw;
+            if ($GLOBALS['settings']['Platform'] === 'Windows') {
+                // "all" is every platform with a Unix shell's usual programs.
+                $troubleshootingCommandGroups = array_filter($troubleshootingCommandGroupsRaw, function ($g) {
+                    return in_array('Windows', $g['platforms'], true);
+                });
+            }
             //$troubleshootingCommandGroups = filterForPlatformControls($troubleshootingCommandGroupsRaw);
             $troubleshootingCommandsLoaded = 1;
         } else {
@@ -2967,6 +3030,60 @@ function sequence_fps_cache($sequence, $fps = null, $filesize = null)
 }
 
 /**
+ * The files or folders under a folder, links followed, sorted by name.
+ *
+ * @param string $dir
+ * @param string $type 'f' for files, 'd' for folders ($dir itself, named "", is one)
+ * @param int $maxDepth how far down to look, 0 for all the way
+ * @return array of array(name relative to $dir, size in bytes, modification time);
+ *         the size is a string, as 32-bit PHP can't hold those past 2GB
+ */
+function ListTree($dir, $type, $maxDepth = 0)
+{
+    global $SUDO;
+
+    $found = array();
+    if (PlatformIsDesktopOS()) {
+        // find's -printf is GNU's: neither macOS nor busybox has it.
+        if (!is_dir($dir)) {
+            return $found;
+        }
+        if ($type === 'd') {
+            $found[] = array('', '0', (string) filemtime($dir));
+        }
+        $flags = FilesystemIterator::SKIP_DOTS | FilesystemIterator::UNIX_PATHS | FilesystemIterator::FOLLOW_SYMLINKS;
+        $walk = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, $flags),
+            RecursiveIteratorIterator::SELF_FIRST, RecursiveIteratorIterator::CATCH_GET_CHILD);
+        if ($maxDepth > 0) {
+            $walk->setMaxDepth($maxDepth - 1);
+        }
+        foreach ($walk as $f) {
+            // A link to nothing, or a file deleted since, has neither.
+            if ($type === 'd' ? $f->isDir() : $f->isFile()) {
+                $stat = @stat($f->getPathname());
+                if ($stat !== false) {
+                    $found[] = array($walk->getSubPathname(), (string) $stat['size'], (string) $stat['mtime']);
+                }
+            }
+        }
+        usort($found, function ($a, $b) {
+            return strcmp($a[0], $b[0]);
+        });
+        return $found;
+    }
+
+    //don't need sudo to do the find so skip it to avoid the pam auth logs
+    $user = get_current_user();
+    $sudo = ($user == "fpp" || $user == "root") ? "" : $SUDO;
+    exec($sudo . " find " . escapeshellarg($dir) . ($maxDepth > 0 ? " -maxdepth " . intval($maxDepth) : "") .
+        " -type " . ($type === 'd' ? 'd' : 'f') . " -follow -printf \"%P|||%s|||%T@\n\" | sort", $lines);
+    foreach ($lines as $line) {
+        $found[] = array_pad(explode("|||", $line), 3, '0');
+    }
+    return $found;
+}
+
+/**
  * Returns the supplied filesize in bytes in a human readable format
  * @param $bytes
  * @param int $decimals
@@ -2981,7 +3098,12 @@ function human_filesize($path, $decimals = 2)
     // Alternative for 1000 bytes to 1KB
     //return trim(shell_exec("tsz=$(du -bs \"" . $path . "\" | cut -f1); [ \$tsz -ge 1000 ] && numfmt --to=si --format=%.2f \$tsz || echo \$tsz")) . "B";
 
-    $bytes = intval(shell_exec("du -bs " . escapeshellarg($path) . " | cut -f1"));
+    if (PlatformIsDesktopOS()) {
+        // du -b is GNU's.  A folder's own size counts for nothing here.
+        $bytes = is_dir($path) ? array_sum(array_column(ListTree($path, 'f'), 1)) : intval(@filesize($path));
+    } else {
+        $bytes = intval(shell_exec("du -bs " . escapeshellarg($path) . " | cut -f1"));
+    }
     $sz = ' kMGTP';
     $factor = floor((strlen($bytes) - 1) / 3);
     return preg_replace('/\s+/', '', sprintf("%.{$decimals}f", $bytes / pow(1024, $factor)) . @$sz[$factor] . "B");
@@ -3094,6 +3216,16 @@ function get_server_memory_info()
         $pct = 100 - trim(rtrim($array[1], "%"));
         $info['usage_percent'] = $pct;
         $info['total_used_percent'] = $pct;
+    } else if ($settings["Platform"] == "Windows") {
+        list($total, $free) = FPPWindowsMemory();
+        $info['total'] = $total;
+        $info['free'] = $free;
+        $info['used'] = $total - $free;
+        if ($total > 0) {
+            $info['usage_percent'] = ($total - $free) / $total * 100;
+            $info['free_percent'] = $free / $total * 100;
+            $info['total_used_percent'] = $info['usage_percent'];
+        }
     }
 
     return $info;
@@ -3122,7 +3254,7 @@ function get_server_memory_usage()
  */
 function file_cache_internal($cache_name, $data_to_cache, $cache_age = 90)
 {
-    $file_path = "/tmp/cache_" . $cache_name . ".cache";
+    $file_path = TEMP_DIR . "/cache_" . $cache_name . ".cache";
     $cache_time = $cache_age; //seconds
 
     $cache_data_return = null;
@@ -3191,9 +3323,9 @@ function fpp_exec_argv(array $argv, &$output = null)
         }
     }
     $proc = @proc_open($argv, array(
-        0 => array('file', '/dev/null', 'r'),
+        0 => array('file', NULL_DEVICE, 'r'),
         1 => array('pipe', 'w'),
-        2 => array('file', '/dev/null', 'w'),
+        2 => array('file', NULL_DEVICE, 'w'),
     ), $pipes);
     if (!is_resource($proc)) {
         return -1;
@@ -3226,7 +3358,7 @@ function fpp_git_state_mtime()
 // this keeps the value until the repository's state is newer than the cache.
 function git_state_file_cache($cache_name, $data_function)
 {
-    $path = "/tmp/cache_" . $cache_name . ".cache";
+    $path = TEMP_DIR . "/cache_" . $cache_name . ".cache";
     if (file_exists($path) && filemtime($path) <= fpp_git_state_mtime()) {
         @unlink($path);
     }
@@ -3364,6 +3496,9 @@ function get_cpu_stats_raw()
         $output = exec("ps -A -o %cpu | awk '{s+=$1} END {print s}'");
         return array('mac' => floatval($output));
     }
+    if ($settings["Platform"] == "Windows") {
+        return FPPWindowsCpuTimes();
+    }
     return get_cpu_stats();
 }
 
@@ -3378,6 +3513,9 @@ function get_server_cpu_usage()
     if ($settings["Platform"] == "MacOS") {
         $output = exec("ps -A -o %cpu | awk '{s+=$1} END {print s}'");
         return floatval($output);
+    }
+    if ($settings["Platform"] == "Windows") {
+        return FPPWindowsCpuUsage();
     }
     if (!file_exists("/tmp/cpustats.txt")) {
         $ostats = get_cpu_stats();
@@ -3419,6 +3557,11 @@ function get_server_uptime($uptime_value_only = false)
 {
     global $settings;
 
+    if ($settings["Platform"] == "Windows") {
+        $secs = FPPWindowsUptime();
+        $uptime = sprintf("%d days, %02d:%02d", intdiv($secs, 86400), intdiv($secs % 86400, 3600), intdiv($secs % 3600, 60));
+        return $uptime_value_only ? $uptime : "up " . $uptime;
+    }
     if (!$uptime_value_only || $settings["Platform"] == "MacOS") {
         $uptime = exec("uptime", $output, $return_val);
         if ($return_val != 0) {
@@ -3567,9 +3710,9 @@ function get_remote_git_version()
         // status poll would pay for it again -- up to the whole timeout of an
         // unreachable source, or of a ping that gets no reply.  Hold off
         // re-checking for a minute after one fails.
-        $fail_marker = "/tmp/cache_" . $cachefile_name . ".failed";
+        $fail_marker = TEMP_DIR . "/cache_" . $cachefile_name . ".failed";
         if (file_exists($fail_marker) && time() - filemtime($fail_marker) < 60) {
-            $cached = @file_get_contents("/tmp/cache_" . $cachefile_name . ".cache");
+            $cached = @file_get_contents(TEMP_DIR . "/cache_" . $cachefile_name . ".cache");
             return ($cached !== false && trim($cached) !== "") ? trim($cached) : "Unknown";
         }
 
@@ -4378,6 +4521,9 @@ function network_list_interfaces_array()
         $parts = preg_split("/\s+/", trim($output));
         return $parts;
     }
+    if ($settings["Platform"] == "Windows") {
+        return array_map(function ($i) { return $i->ifname; }, FPPWindowsInterfaces());
+    }
     // Enumerate via sysfs rather than ifconfig: ifconfig on wireless
     // interfaces calls SIOCGIWNAME (WEXT), producing a dmesg deprecation
     // warning on every call.
@@ -4476,6 +4622,9 @@ function network_list_interfaces_obj()
     global $settings;
     $rc = array();
 
+    if ($settings["Platform"] == "Windows") {
+        return FPPWindowsInterfaces();
+    }
     $wifiObj = network_wifi_strength_obj();
     if ($settings["Platform"] == "MacOS") {
         $output = exec("ipconfig getiflist");
@@ -4727,7 +4876,7 @@ function getSystemUUID()
     if ($memo !== null) {
         return $memo;
     }
-    $cacheFile = "/tmp/fpp_uuid";
+    $cacheFile = TEMP_DIR . "/fpp_uuid";
     $uuid = file_exists($cacheFile) ? trim(file_get_contents($cacheFile)) : "";
 
     // Do not trust the cache without checking it.  It is written once per boot,
@@ -4798,7 +4947,7 @@ function getSystemUUIDSource()
     if ($memo !== null) {
         return $memo;
     }
-    $cacheFile = "/tmp/fpp_uuid_source";
+    $cacheFile = TEMP_DIR . "/fpp_uuid_source";
     $source = file_exists($cacheFile) ? trim(file_get_contents($cacheFile)) : "";
 
     // A get_uuid that predates --source ignores the argument and prints the
@@ -4948,6 +5097,9 @@ function GetSystemInfoJsonInternal($simple = false, $network = true)
     }
     if ($settings["Platform"] == "MacOS") {
         $result['OSRelease'] = trim(shell_exec("sw_vers -productVersion"));
+        $result['OSVersion'] = $result['OSRelease'];
+    } else if ($settings["Platform"] == "Windows") {
+        $result['OSRelease'] = FPPWindowsRelease();
         $result['OSVersion'] = $result['OSRelease'];
     } else {
         if (file_exists('/etc/fpp/rfs_version')) {
@@ -5799,7 +5951,7 @@ function GetAvailableBackupsDevices($all = false)
     global $SUDO;
     $devices = array();
 
-    foreach (scandir("/dev/") as $deviceName) {
+    foreach (DeviceNames() as $deviceName) {
         if (!preg_match('/^(sd[a-z][0-9]+|mmcblk[0-9]+p[0-9]+|nvme[0-9]+n[0-9]+p[0-9]+)$/', $deviceName)) {
             continue;
         }
@@ -6375,6 +6527,20 @@ function GPIOPinLabel($pin, $chip, $line)
 }
 
 /**
+ * What is in /dev.  Windows has none: there it is the serial ports, by the names
+ * fppd takes in place of a tty ("COM3").
+ *
+ * @return string[]
+ */
+function DeviceNames()
+{
+    if (PHP_OS_FAMILY === 'Windows') {
+        return FPPWindowsSerialPorts();
+    }
+    return @scandir("/dev/") ?: array();
+}
+
+/**
  * The serial devices on this system, as a list of arrays with:
  *   device      - the tty under /dev, e.g. "ttyUSB0"
  *   stable      - a name for it under /dev that survives a reboot, or the tty itself
@@ -6424,8 +6590,8 @@ function GetSerialDevices()
     }
 
     $devices = array();
-    foreach (scandir("/dev/") as $tty) {
-        if (!preg_match("/^tty(SC?[0-9]+|ACM[0-9]+|O[0-9]+|AMA[0-9]+|USB[0-9]+)$/", $tty)) {
+    foreach (DeviceNames() as $tty) {
+        if (!preg_match("/^tty(SC?[0-9]+|ACM[0-9]+|O[0-9]+|AMA[0-9]+|USB[0-9]+)$|^COM[0-9]+$/", $tty)) {
             continue;
         }
         $usbSerial = "";

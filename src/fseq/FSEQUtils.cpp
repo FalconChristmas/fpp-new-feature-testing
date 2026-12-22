@@ -258,6 +258,9 @@ static std::string escape(const std::string& data) {
     }
     return out;
 }
+std::string getFPPMediaDir(const std::string& path) {
+    return path;
+}
 std::string getFPPDDir(const std::string& path) {
     return "/tmp";
 }

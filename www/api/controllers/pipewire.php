@@ -377,7 +377,7 @@ function RestartPipeWireServices()
     global $settings;
 
     // The services only exist on real FPP platforms, not macOS dev boxes.
-    if (isset($settings['Platform']) && $settings['Platform'] == "MacOS") {
+    if (PlatformIsDesktopOS()) {
         http_response_code(400);
         return json(array("status" => "ERROR", "message" => "Not supported on this platform"));
     }
@@ -3349,8 +3349,8 @@ function GetPipeWireAudioPreview()
         "rm -f " . $lockFile . "; trap - TERM; kill -TERM 0";
     $cmd = "setsid " . $SUDO . " " . $env . " sh -c " . escapeshellarg($inner);
 
-    $descriptors = array(1 => array('pipe', 'w'), 2 => array('file', '/dev/null', 'w'));
-    $proc = proc_open($cmd, $descriptors, $pipes);
+    $descriptors = array(1 => array('pipe', 'w'), 2 => array('file', NULL_DEVICE, 'w'));
+    $proc = proc_open(ShellCommand($cmd), $descriptors, $pipes);
     if (!is_resource($proc)) {
         http_response_code(500);
         return json(array("status" => "ERROR", "message" => "Could not start preview"));

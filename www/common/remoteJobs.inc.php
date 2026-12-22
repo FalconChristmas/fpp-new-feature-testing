@@ -301,8 +301,8 @@ class RemoteJobRunner
 
     private function startCommand($id, RemoteJobCommand $step)
     {
-        $spec = array(0 => array('file', '/dev/null', 'r'), 1 => array('pipe', 'w'), 2 => array('redirect', 1));
-        $proc = proc_open($step->command, $spec, $pipes);
+        $spec = array(0 => array('file', NULL_DEVICE, 'r'), 1 => OUTPUT_PIPE, 2 => array('redirect', 1));
+        $proc = proc_open(ShellCommand($step->command), $spec, $pipes);
         if (!is_resource($proc)) {
             $this->output($id, "ERROR: could not run command\n");
             $this->advance($id, $step);

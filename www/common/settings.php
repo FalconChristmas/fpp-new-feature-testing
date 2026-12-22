@@ -372,7 +372,7 @@ function SetInstalledCape($value)
 function ApplyServiceSetting($setting, $value, $now)
 {
     global $settings;
-    if ($settings["Platform"] != "MacOS") {
+    if (!PlatformIsDesktopOS()) {
         if (preg_match('/^Service_(rsync|smbd_nmbd|vsftpd)$/', $setting) && ($value == '0' || $value == '1')) {
             // enabling/disabling a service is very slow, so it is done in the
             // background.  The script applies whatever value is saved when it
@@ -458,7 +458,7 @@ function SetupCrossOriginAPI($value)
 function SetupLocalMQTTBroker($value)
 {
     global $settings;
-    if ($settings["Platform"] != "MacOS") {
+    if (!PlatformIsDesktopOS()) {
         if ($value == '0') {
             //remove local broker config and restart the service
             exec("sudo rm -f /etc/mosquitto/conf.d/fpp_local_broker.conf", $output, $return_val);
@@ -650,7 +650,7 @@ function setVolume($vol)
 
     $status = SendCommand('v,' . $vol . ',');
 
-    if ($settings["Platform"] != "MacOS") {
+    if (!PlatformIsDesktopOS()) {
         // AudioOutput is stored as a stable ALSA card ID; amixer needs the
         // numeric card index, so resolve it (legacy numeric values pass through).
         $cardId = isset($settings['AudioOutput']) ? $settings['AudioOutput'] : '';

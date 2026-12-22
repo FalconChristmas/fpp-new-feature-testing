@@ -38,6 +38,9 @@ set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "/DEBUG /OPT:REF /INCREMENTAL:NO")
 # Next to the sources, where the other platforms have theirs.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${SRC}")
 
+# The launcher, before the settings below: it has nothing of FPP's in it.
+add_subdirectory("${SRC}/../SD/Windows-App" launcher)
+
 add_compile_options(
     /utf-8 /permissive- /Zc:__cplusplus /Zc:preprocessor /bigobj /W1
     # bool mixed with int, #pragma GCC, and const in C function pointers

@@ -323,7 +323,7 @@ function MediaDirectoryProblem($dir, $raw, $mkdirError)
         }
         $dir = $path;
     }
-    if ($dir == "" || $dir[0] != '/') {
+    if (!IsAbsolutePath($dir)) {
         return array("cause" => "the path \"" . MediaDiagnoseShow($dir) . "\" is not absolute (it does not start with /)", "details" => $details);
     }
     clearstatcache();

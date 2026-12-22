@@ -18,6 +18,21 @@ function SendCommand($command)
 	$socketDebug = 0;
 	$socketError = "";
     $bytes_received = 0;
+
+    if (PHP_OS_FAMILY === 'Windows') {
+        // fppd's socket is a UDP one on the loopback address there, whose port
+        // is in the file at its path (src/win32/WinPosix.cpp).
+        $port = (int) @file_get_contents(sys_get_temp_dir() . '/fppd/FPPD');
+        $socket = $port > 0 ? @stream_socket_client('udp://127.0.0.1:' . $port) : false;
+        if ($socket === false) {
+            return false;
+        }
+        stream_set_timeout($socket, 1);
+        $buf = @fwrite($socket, $command) === strlen($command) ? @fread($socket, 1500) : false;
+        fclose($socket);
+        return $buf === '' ? false : $buf;
+    }
+
 	$cpath = "/run/fppd/FPP." . getmypid() . "-" . rand(0, 9999999);
 	$spath = "/run/fppd/FPPD";
     

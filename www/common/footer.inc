@@ -40,7 +40,7 @@
           data-bs-placement="right" data-bs-title="This FPP will be controlled by a Player FPP Instance">Remote</button>
       </div>
     </div>
-    <? if ($settings["Platform"] != "MacOS") { ?>
+    <? if (!PlatformIsDesktopOS()) { ?>
       <button name="btnReboot" onClick="Reboot();" type="button" class="buttons btn-outline-light"><i
           class='fas fa-fw fa-retweet fa-nbsp'></i>Reboot</button>
       <button name="btnShutdown" type="button" onClick="Shutdown();" class="buttons btn-outline-light"><i

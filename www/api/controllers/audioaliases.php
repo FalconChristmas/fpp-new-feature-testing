@@ -68,7 +68,9 @@ function GetAudioCardAliases()
     $aliases = LoadAudioCardAliases();
     $cards = array();
 
-    if (isset($settings["Platform"]) && $settings["Platform"] == "MacOS") {
+    if (isset($settings["Platform"]) && $settings["Platform"] == "Windows") {
+        // Only the output Windows has chosen (GetOptions_AudioOutputDevice)
+    } else if (isset($settings["Platform"]) && $settings["Platform"] == "MacOS") {
         // macOS: list audio devices via system_profiler
         exec("system_profiler SPAudioDataType", $output);
         $curCard = "";

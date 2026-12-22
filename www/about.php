@@ -1839,7 +1839,16 @@
                                     $upgradeSources = array();
                                     $remotes = getKnownFPPSystems();
 
-                                    if ($settings["Platform"] != "MacOS") {
+                                    if ($settings["Platform"] == "Windows") {
+                                        $IPs = array();
+                                        foreach (FPPWindowsInterfaces() as $iface) {
+                                            foreach ($iface->addr_info as $addr) {
+                                                if ($addr->family == 'inet') {
+                                                    $IPs[] = $addr->local;
+                                                }
+                                            }
+                                        }
+                                    } else if ($settings["Platform"] != "MacOS") {
                                         $IPs = explode("\n", trim(shell_exec("/sbin/ifconfig -a | cut -f1 | cut -f1 -d' ' | grep -v ^$ | grep -v lo | grep -v eth0:0 | grep -v usb | grep -v SoftAp | grep -v 'can.' | sed -e 's/://g' | while read iface ; do /sbin/ifconfig \$iface | grep 'inet ' | awk '{print \$2}'; done")));
                                     } else {
                                         $IPs = explode("\n", trim(shell_exec("/sbin/ifconfig -a | grep 'inet ' | awk '{print \$2}'")));

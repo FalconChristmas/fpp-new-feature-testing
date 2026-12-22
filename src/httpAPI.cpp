@@ -1239,6 +1239,11 @@ void APIServer::Init(void) {
     // still work, they just go through a temp file.
     app.setClientMaxBodySize(32 * 1024 * 1024);
     app.setClientMaxMemoryBodySize(4 * 1024 * 1024);
+    if (getenv("FPP_DESKTOP")) {
+        // Where those go: else "uploads" in the current directory, which in
+        // an installed app is one fppd can't write to.
+        app.setUploadPath(getFPPMediaDir("/tmp/fppd-http"));
+    }
 
     // Drogon drops a connection after 60s without reads or writes, even while
     // its request is still being answered. A Diagnostic Report

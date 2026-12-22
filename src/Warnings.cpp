@@ -107,6 +107,11 @@ void WarningHolder::StopNotifyThread() {
         notifyThread.join();
     }
 }
+// In the web root, or with a desktop app, whose files fppd can't write to, in
+// the media folder.
+static std::string warningsFile(const std::string& name) {
+    return getenv("FPP_DESKTOP") ? getFPPMediaDir("/tmp/" + name) : getFPPDDir("/www/" + name);
+}
 void WarningHolder::WriteWarningsFile() {
     Json::Value result = Json::Value(Json::ValueType::arrayValue);
     Json::Value resultFull = Json::Value(Json::ValueType::arrayValue);
@@ -120,8 +125,8 @@ void WarningHolder::WriteWarningsFile() {
             resultFull.append(warn.toJsonValue());
         }
     }
-    SaveJsonToFile(result, getFPPDDir("/www/warnings.json"));
-    SaveJsonToFile(resultFull, getFPPDDir("/www/warnings_full.json"));
+    SaveJsonToFile(result, warningsFile("warnings.json"));
+    SaveJsonToFile(resultFull, warningsFile("warnings_full.json"));
 }
 void WarningHolder::WriteCrashedWarningsFile(int id, const std::string& message) {
     FPPWarning warn(id, message, "");
@@ -129,12 +134,12 @@ void WarningHolder::WriteCrashedWarningsFile(int id, const std::string& message)
     Json::Value resultFull = Json::Value(Json::ValueType::arrayValue);
     result.append(warn.message());
     resultFull.append(warn.toJsonValue());
-    SaveJsonToFile(result, getFPPDDir("/www/warnings.json"));
-    SaveJsonToFile(resultFull, getFPPDDir("/www/warnings_full.json"));
+    SaveJsonToFile(result, warningsFile("warnings.json"));
+    SaveJsonToFile(resultFull, warningsFile("warnings_full.json"));
 }
 void WarningHolder::ClearWarningsFile() {
-    remove(getFPPDDir("/www/warnings.json").c_str());
-    remove(getFPPDDir("/www/warnings_full.json").c_str());
+    remove(warningsFile("warnings.json").c_str());
+    remove(warningsFile("warnings_full.json").c_str());
 }
 
 void WarningHolder::WarningsThreadMain() {

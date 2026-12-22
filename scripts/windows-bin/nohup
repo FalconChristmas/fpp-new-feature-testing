@@ -1,0 +1,6 @@
+#!/bin/sh
+#
+# busybox for Windows has no nohup, and Windows no SIGHUP to ignore: a command
+# started in the background goes on when the shell that started it ends.  The
+# front door puts this directory on the PATH on Windows only.
+exec "$@"

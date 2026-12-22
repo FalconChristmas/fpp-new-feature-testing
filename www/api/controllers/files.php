@@ -231,35 +231,18 @@ function files_rename()
  */
 function GetFilesHelper($dirName, $prefix = '')
 {
-    global $SUDO;
-
     if ($prefix != '') {
         $prefix .= '/';
     }
 
-    $doSudo = $SUDO;
-    $user = get_current_user();
-    if ($user == "fpp" || $user == "root") {
-        //don't need sudo to do the find so skip it to avoid the pam auth logs
-        $doSudo = "";
-    }
-
     // Optional ?maxdepth=N limits how far down the tree we recurse. Default
     // behavior (no param) is unchanged: a full recursive listing.
-    $depthArg = "";
-    if (isset($_GET['maxdepth'])) {
-        $maxDepth = intval($_GET['maxdepth']);
-        if ($maxDepth > 0) {
-            $depthArg = " -maxdepth $maxDepth";
-        }
-    }
+    $maxDepth = isset($_GET['maxdepth']) ? max(0, intval($_GET['maxdepth'])) : 0;
 
     // if ?nameOnly=1 was passed, then just array of names
     if (isset($_GET['nameOnly']) && ($_GET['nameOnly'] == '1')) {
         $rc = array();
-        $filelist = array();
-        exec($doSudo . " find " . escapeshellarg($dirName) . $depthArg . " -type f -follow -printf \"%P\n\"", $filelist);
-        foreach ($filelist as $fileName) {
+        foreach (ListTree($dirName, 'f', $maxDepth) as list($fileName)) {
             if ($fileName != '.' && $fileName != '..') {
                 if (!preg_match("//u", $fileName)) {
                     $fileName = iconv("ISO-8859-1", 'UTF-8//TRANSLIT', $fileName);
@@ -280,12 +263,7 @@ function GetFilesHelper($dirName, $prefix = '')
         return $rc;
     } else {
         $files = array();
-        $subDirList = array();
-        exec($doSudo . " find " . escapeshellarg($dirName) . $depthArg . " -type d -follow -printf \"%P|||%T@\n\" | sort", $subDirList);
-        foreach ($subDirList as $dirDetails) {
-            $Details = explode("|||", $dirDetails);
-            $fileName = $Details[0];
-            $mTime = $Details[1];
+        foreach (ListTree($dirName, 'd', $maxDepth) as list($fileName, , $mTime)) {
             if ($fileName != "") {
                 $current = array();
                 $current["name"] = $prefix . $fileName;
@@ -300,14 +278,7 @@ function GetFilesHelper($dirName, $prefix = '')
             }
         }
 
-        $filelist = array();
-        exec($doSudo . " find " . escapeshellarg($dirName) . $depthArg . " -type f -follow -printf \"%P|||%s|||%T@\n\" | sort", $filelist);
-
-        foreach ($filelist as $fileDetails) {
-            $Details = explode("|||", $fileDetails);
-            $fileName = $Details[0];
-            $mTime = $Details[2];
-            $Size = $Details[1];
+        foreach (ListTree($dirName, 'f', $maxDepth) as list($fileName, $Size, $mTime)) {
             if (!preg_match("//u", $fileName)) {
                 $fileName = iconv("ISO-8859-1", 'UTF-8//TRANSLIT', $fileName);
             }
@@ -445,25 +416,13 @@ function GetFiles()
  */
 function GetSequenceFPS()
 {
-    global $fppDir, $SUDO;
+    global $fppDir;
 
     $dir = GetDirSetting("sequences");
     $result = array();
 
-    $doSudo = $SUDO;
-    $user = get_current_user();
-    if ($user == "fpp" || $user == "root") {
-        $doSudo = "";
-    }
-
-    $filelist = array();
-    exec("$doSudo find " . escapeshellarg($dir) . " -type f -follow -iname '*.fseq' -printf \"%P|||%s\n\"", $filelist);
-
-    foreach ($filelist as $line) {
-        $parts = explode("|||", $line);
-        $name = $parts[0];
-        $size = isset($parts[1]) ? $parts[1] : 0;
-        if ($name == "") {
+    foreach (ListTree($dir, 'f') as list($name, $size)) {
+        if (!str_ends_with(strtolower($name), '.fseq')) {
             continue;
         }
 
@@ -2086,13 +2045,13 @@ function TailFollowFile()
     // Open tail process with timeout wrapper to prevent orphaned processes
     $descriptorspec = array(
         0 => array("pipe", "r"),
-        1 => array("pipe", "w"),
-        2 => array("file", "/dev/null", "w")
+        1 => OUTPUT_PIPE,
+        2 => array("file", NULL_DEVICE, "w")
     );
 
     // Wrap tail in timeout to kill process after 5 minutes of inactivity
     $cmd = "timeout 300 tail -n " . $lines . " -f " . escapeshellarg($realPath) . " 2>&1";
-    $process = proc_open($cmd, $descriptorspec, $pipes);
+    $process = proc_open(ShellCommand($cmd), $descriptorspec, $pipes);
 
     if (!is_resource($process)) {
         echo "event: error\n";

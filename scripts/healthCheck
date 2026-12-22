@@ -232,12 +232,11 @@ HC_PingGateway() {
 HC_Internet() {
     PrintItemHead "Internet Access"
     # If one of these IP addresses are pingable then we have internet connectivity.
-    ips=("1.1.1.1" "8.8.8.8" "9.9.9.9")
     # Initialize return code
     rc=1
 
     # Loop through the IPs and try to ping
-    for ip in "${ips[@]}"; do
+    for ip in 1.1.1.1 8.8.8.8 9.9.9.9; do
         if ping -c 1 -q -W 2 "$ip" > /dev/null 2>&1; then
             rc=0
             break
@@ -374,6 +373,7 @@ HC_Warnings() {
     PrintItemHead "FPPD Warnings"
 
     WARNING_FILE="${FPPDIR}/www/warnings.json"
+    [ -z "${FPP_DESKTOP:-}" ] || WARNING_FILE="${MEDIADIR}/tmp/warnings.json"
     JQ=$(which jq)
 
     if [ "$?" == "1" ]

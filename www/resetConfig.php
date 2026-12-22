@@ -190,7 +190,7 @@ foreach ($areas as $area) {
     printf("Area: %s\n", $area);
     foreach ($files[$area] as $file) {
         $base = $settings['mediaDirectory'] . '/';
-        if (substr($file, 0, 1) == '/') {
+        if (IsAbsolutePath($file)) {
             $base = '';
         }
         if (preg_match('/[?\*]/', $file)) {

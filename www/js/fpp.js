@@ -5106,7 +5106,7 @@ function UpgradeFPPVersion (newVersion) {
 			focus: true,
 			footer: ''
 		};
-		if (settings['Platform'] == 'MacOS') {
+		if (PlatformIsDesktopOS()) {
 			opts['buttons'] = {
 				Close: {
 					id: 'fppUpgradeCloseDialogButton',
@@ -8149,9 +8149,14 @@ function ClearRebootFlag () {
 	SetSetting('rebootFlag', 0, 0, 0);
 }
 
+// As PlatformIsDesktopOS() in common.php.
+function PlatformIsDesktopOS () {
+	return settings['Platform'] == 'MacOS' || settings['Platform'] == 'Windows';
+}
+
 function SetRebootFlag () {
-	if (settings['Platform'] == 'MacOS') {
-		// no reboot on MacOS, just restart
+	if (PlatformIsDesktopOS()) {
+		// no reboot there, just restart
 		SetRestartFlag(2);
 	} else {
 		gblRestartRebootFlagEpoch++;

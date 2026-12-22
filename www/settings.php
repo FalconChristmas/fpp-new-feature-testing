@@ -110,7 +110,7 @@ $storageUILevel = 1;
 if (isset($settings["UnpartitionedSpace"]) && $settings['UnpartitionedSpace'] > 0) {
     $storageUILevel = 0;
 }
-if ($storageUILevel > 0 && $settings['Platform'] != "MacOS" && $settings['Platform'] != "Docker") {
+if ($storageUILevel > 0 && !PlatformIsDesktopOS() && $settings['Platform'] != "Docker") {
     exec('findmnt -n -o SOURCE / | colrm 1 5', $rootDevOutput, $return_val);
     $rootDev = isset($rootDevOutput[0]) ? trim($rootDevOutput[0]) : "";
     unset($rootDevOutput);
@@ -201,7 +201,7 @@ $id = 0;
                                     UI
                                 </a>
                             </li>
-                            <? if ($settings["Platform"] != "MacOS") {
+                            <? if (!PlatformIsDesktopOS()) {
                                 if ($uiLevel >= 1 || $tabId == "Email") {
                                     $tabIDs["Email"] = $id++; ?>
                                                                             <li class="nav-item">

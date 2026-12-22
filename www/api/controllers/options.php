@@ -9,7 +9,9 @@ function GetAudioCurrentCard()
 {
     global $SUDO, $settings;
 
-    if ($settings["Platform"] == "MacOS") {
+    if ($settings["Platform"] == "Windows") {
+        return "--System Default--";
+    } else if ($settings["Platform"] == "MacOS") {
         exec("system_profiler SPAudioDataType", $output);
         $cards = array();
         $curCard = "";
@@ -57,7 +59,7 @@ function GetOptions_AudioFormat()
     global $settings;
 
     $rates = null;
-    if ($settings["Platform"] != "MacOS") {
+    if (!PlatformIsDesktopOS()) {
         $card = GetAudioCurrentCard();
         if ($card !== '' && !ctype_digit($card) && ResolveCardIdToNumber($card) >= 0) {
             $rates = PipeWireCardRates($card);
@@ -93,7 +95,7 @@ function GetOptions_AudioMixerDevice()
 
     $CurrentCard = GetAudioCurrentCard();
     $MixerDevices = array();
-    if ($settings["Platform"] == "MacOS") {
+    if (PlatformIsDesktopOS()) {
         $MixerDevices[$CurrentCard] = $CurrentCard;
     } else {
         // GetAudioCurrentCard() returns a stable ALSA card ID; amixer needs the
@@ -239,7 +241,10 @@ function GetOptions_AudioOutputDevice($fulllist = false)
         return json(GetOptions_PipeWireNodes('Audio/Sink', 'node.description'));
     }
 
-    if ($settings["Platform"] == "MacOS") {
+    if ($settings["Platform"] == "Windows") {
+        // fppd plays through the output Windows has chosen.
+        return json(array("--System Default--" => "--System Default--"));
+    } else if ($settings["Platform"] == "MacOS") {
         exec("system_profiler SPAudioDataType", $output);
         $cards = array();
         $cards["--System Default--"] = "--System Default--";

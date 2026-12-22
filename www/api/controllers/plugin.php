@@ -4752,7 +4752,7 @@ function PluginRunScriptBounded($script, $dir, $timeout, $maxBytes = 8192, $keep
 	$argv[] = $script;
 	$proc = @proc_open(
 		$argv,
-		array(0 => array('file', '/dev/null', 'r'), 1 => array('pipe', 'w'), 2 => array('file', '/dev/null', 'w')),
+		array(0 => array('file', NULL_DEVICE, 'r'), 1 => OUTPUT_PIPE, 2 => array('file', NULL_DEVICE, 'w')),
 		$pipes, $dir, PluginScriptEnv());
 	if (!is_resource($proc)) {
 		return array(null, '', false, false);

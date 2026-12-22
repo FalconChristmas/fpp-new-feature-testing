@@ -545,7 +545,7 @@ function RunAptStreaming($cmd)
     // The command line is logged up front and the transcript when it ends,
     // so the two stamps bracket the run.
     OpLog('fpp_plugin_manager.log', 'apt', $GLOBALS['FPP_PACKAGES_OWNER'] ?? '', "\$ $cmd");
-    $proc = proc_open($cmd . ' 2>&1', array(1 => array('pipe', 'w')), $pipes);
+    $proc = proc_open(ShellCommand($cmd . ' 2>&1'), array(1 => array('pipe', 'w')), $pipes);
     if (!is_resource($proc)) {
         PackagesMsg("ERROR: failed to start: $cmd");
         return 255;

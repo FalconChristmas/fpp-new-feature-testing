@@ -47,7 +47,7 @@ if (str_contains($mediaDirectory, "\0")) {
     // exist; the banner reports the real bytes from $mediaRootRaw.
     $mediaDirectory = str_replace("\0", "\\0", $mediaDirectory);
     $mediaDirectoryMkdirError = "not tried, the path contains a NUL byte";
-} else if ($mediaDirectory == "" || $mediaDirectory[0] != '/') {
+} else if (!IsAbsolutePath($mediaDirectory)) {
     // A relative path would be created under the web server's working
     // directory (inside /opt/fpp/www), pass is_dir(), and quietly collect
     // every setting and upload there.
@@ -200,7 +200,8 @@ function ApprovedCape($v)
 
 // Set some defaults
 $fppMode = "player";
-$fppDir = dirname(dirname(__FILE__));
+// "\\" (Windows) is lost in the shell commands this goes in.
+$fppDir = str_replace('\\', '/', dirname(dirname(__FILE__)));
 $bootDirectory = file_exists("/boot/firmware") ? "/boot/firmware" : "/boot";
 $pluginDirectory = $mediaDirectory . "/plugins";
 $configDirectory = $mediaDirectory . "/config";
@@ -272,13 +273,13 @@ if (file_exists($mediaDirectory . "/tmp/cape-info.json")) {
 }
 
 $settings['statsPublishUrl'] = "https://fppstats.falconchristmas.com/api/upload";
-$settings['statsFile'] = "/tmp/fpp_stats.json";
+$settings['statsFile'] = TEMP_DIR . "/fpp_stats.json";
 $settings['Variant'] = $settings['Platform'];
 $settings['SubPlatform'] = "";
 $settings['OSImagePrefix'] = "";
 
 if ($settings['Platform'] == false) {
-    $settings['Platform'] = exec("uname -s");
+    $settings['Platform'] = (PHP_OS_FAMILY === 'Windows') ? 'Windows' : exec("uname -s");
     $settings['Variant'] = $settings['Platform'];
 }
 $settings['HostName'] = 'FPP';
@@ -480,6 +481,12 @@ if ($settings['Platform'] == "Raspberry Pi") {
     $settings['Logo'] = "Apple-Logo.png";
     $settings['LogoLink'] = "http://apple.com/";
     $settings['Variant'] = trim(shell_exec("sw_vers -productVersion"));
+    $SUDO = "";
+    $settings["IsDesktop"] = true;
+} else if ($settings['Platform'] == "Windows") {
+    $settings['Logo'] = "";
+    $settings['LogoLink'] = "";
+    $settings['Variant'] = FPPWindowsRelease();
     $SUDO = "";
     $settings["IsDesktop"] = true;
 } else {
@@ -711,13 +718,13 @@ if (!isset($settings['rebootFlag'])) {
 }
 
 // A reboot flag is a request to something that runs at boot: FPPINIT reads it,
-// reboots and clears it.  That never happens on macOS, so a flag raised there --
+// reboots and clears it.  That never happens on macOS or Windows, so a flag raised there --
 // by a restore, an upgrade script, or an older wizard -- stays raised for good,
 // with the banner, the "See Alert" scroll button and api/system/status all
 // reporting a reboot that nothing is ever going to perform or retract.  fpp.js
 // already refuses to raise one there (SetRebootFlag); this applies the same rule
 // to a value that is already in the file.
-if ($settings['Platform'] == 'MacOS') {
+if (PlatformIsDesktopOS()) {
     $settings['rebootFlag'] = 0;
 }
 
@@ -786,6 +793,12 @@ if (
 }
 
 $uiLevel = $settings['uiLevel'];
+
+// The desktop apps have no time zone setting: they use the computer's, which the
+// front door gives PHP.
+if (PlatformIsDesktopOS() && ini_get('date.timezone')) {
+    $settings['TimeZone'] = ini_get('date.timezone');
+}
 
 //Set the default timezone in PHP to match the currently set system timezone
 date_default_timezone_set($settings['TimeZone']);

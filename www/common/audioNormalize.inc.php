@@ -90,7 +90,7 @@ function AN_Run($argv, $timeoutSec = 3600)
     if (is_executable('/usr/bin/nice')) {
         $argv = array_merge(array('/usr/bin/nice', '-n', '19'), $argv);
     }
-    $spec = array(0 => array('file', '/dev/null', 'r'), 1 => array('pipe', 'w'), 2 => array('pipe', 'w'));
+    $spec = array(0 => array('file', NULL_DEVICE, 'r'), 1 => OUTPUT_PIPE, 2 => OUTPUT_PIPE);
     $proc = @proc_open($argv, $spec, $pipes);
     if (!is_resource($proc)) {
         return array(-1, '', 'could not start ' . $argv[0]);

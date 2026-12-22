@@ -97,13 +97,14 @@
                 echo "SerialDevices['$label'] = '$label';\n";
             }
         }
-        foreach (scandir("/dev/") as $fileName) {
+        foreach (DeviceNames() as $fileName) {
             if (
                 (preg_match("/^ttySC?[0-9]+/", $fileName)) ||
                 (preg_match("/^ttyACM[0-9]+/", $fileName)) ||
                 (preg_match("/^ttyO[0-9]/", $fileName)) ||
                 (preg_match("/^ttyAMA[0-9]+/", $fileName)) ||
-                (preg_match("/^ttyUSB[0-9]+/", $fileName))
+                (preg_match("/^ttyUSB[0-9]+/", $fileName)) ||
+                (preg_match("/^COM[0-9]+$/", $fileName))
             ) {
                 echo "SerialDevices['$fileName'] = '$fileName';\n";
                 //echo "SerialDevices.push('$fileName');\n";

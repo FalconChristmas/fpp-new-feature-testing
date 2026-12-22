@@ -5,7 +5,7 @@ if (isset($_GET['cpu'])) {
     require_once 'common.php';
     header('Content-Type: application/json');
     // The load average rides along so the Busyness bars follow it live.
-    echo json_encode(['cpu' => get_cpu_stats_raw(), 'load' => sys_getloadavg()]);
+    echo json_encode(['cpu' => get_cpu_stats_raw(), 'load' => function_exists('sys_getloadavg') ? sys_getloadavg() : null]);
     exit;
 }
 ?>
@@ -958,7 +958,7 @@ if (isset($_GET['cpu'])) {
                                 </div>
                                 <?php
                                 $lastBoot = "";
-                                if ($settings["Platform"] != "MacOS") {
+                                if (!PlatformIsDesktopOS()) {
                                     $lastBoot = exec("uptime -s", $output, $return_val);
                                     if ($return_val != 0) {
                                         $lastBoot = "";
@@ -975,6 +975,7 @@ if (isset($_GET['cpu'])) {
                         </div>
                     </div>
 
+                    <?php if (function_exists('sys_getloadavg')) { // Windows keeps no load average ?>
                     <!-- Load Average -->
                     <div class="col-md-4">
                         <?php
@@ -1061,6 +1062,7 @@ if (isset($_GET['cpu'])) {
                             </div>
                         </div>
                     </div>
+                    <?php } ?>
 
                     <!-- Player Statistics -->
                     <div class="col-md-4">

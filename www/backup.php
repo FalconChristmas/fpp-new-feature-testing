@@ -22,8 +22,8 @@ function checkDirectScriptExecution()
         }
     }
 
-    //script in the first index should be the script were executing
-    if (($incl_files[0] != __FILE__) || ($api_index_script_found === true || $api_library_script_found === true)) {
+    //the script being executed; the first included file is not always it (auto_prepend_file)
+    if ((realpath($_SERVER['SCRIPT_FILENAME'] ?? '') !== realpath(__FILE__)) || ($api_index_script_found === true || $api_library_script_found === true)) {
         $skipJSsettings = 1;
         $skipHTMLCodeOutput = true;
     }

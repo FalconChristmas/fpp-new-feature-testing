@@ -290,7 +290,7 @@ function validatePlaylistEntry($e, &$ctx)
             if ($sub == 'file') {
                 $f = $str('dataFile');
                 // fppd opens the name as given, so only an absolute path can be checked here.
-                if (substr($f, 0, 1) == '/' && !is_file($f)) {
+                if (IsAbsolutePath($f) && !is_file($f)) {
                     $rc[] = "Dynamic data file '$f' not found";
                 }
             } else if ($sub == 'plugin') {

@@ -551,7 +551,8 @@
 			"name": "WifiRegulatoryDomain",
 			"description": "WIFI Regulatory Domain",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			],
 			"tip": "The regulatory domain controls the frequencies/channels that WIFI adapaters are allowed to use.",
 			"comment": "list from https://www.arubanetworks.com/techdocs/InstantWenger_Mobile/Advanced/Content/Instant%20User%20Guide%20-%20volumes/Country_Codes_List.htm#regulatory_domain_3737302751_1017918",
@@ -748,7 +749,8 @@
 			"type": "select",
 			"optionsURL": "api/settings/AudioMixerDevice/options",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"AudioOutput": {
@@ -772,7 +774,8 @@
 			"buttonText": "Configure Sound Card Aliases",
 			"modalTitle": "Sound Card Aliases",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"MediaBackend": {
@@ -802,7 +805,8 @@
 				]
 			},
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"PipeWireAudioGroups": {
@@ -815,7 +819,8 @@
 			"buttonText": "Configure Output Audio Groups",
 			"modalTitle": "PipeWire Audio Output Groups",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"PipeWireInputMixing": {
@@ -828,7 +833,8 @@
 			"buttonText": "Configure Input Mixing",
 			"modalTitle": "Input Mixing",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"PipeWireRoutingMatrix": {
@@ -841,7 +847,8 @@
 			"buttonText": "Configure Routing Matrix",
 			"modalTitle": "PipeWire Routing Matrix",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"PipeWireGraph": {
@@ -863,7 +870,8 @@
 			"buttonText": "Configure Video Output Groups",
 			"modalTitle": "PipeWire Video Output Groups",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"PipeWireRTSPOutputs": {
@@ -876,7 +884,8 @@
 			"buttonText": "Configure RTSP Outputs",
 			"modalTitle": "RTSP Video Outputs",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"PipeWireVideoInputSources": {
@@ -889,7 +898,8 @@
 			"buttonText": "Configure Video Input Sources",
 			"modalTitle": "PipeWire Video Input Sources",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"PipeWireAES67Config": {
@@ -902,7 +912,8 @@
 			"buttonText": "Configure AES67 Instances",
 			"modalTitle": "AES67 Audio-over-IP Instances",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"PipeWireOpusRTPConfig": {
@@ -915,7 +926,8 @@
 			"buttonText": "Configure Opus RTP Instances",
 			"modalTitle": "Opus RTP Audio Streaming Instances",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"PipeWireVBANConfig": {
@@ -928,7 +940,8 @@
 			"buttonText": "Configure VBAN Streams",
 			"modalTitle": "VBAN Audio Streaming",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"AES67Enabled": {
@@ -955,7 +968,8 @@
 				]
 			},
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"AES67Mode": {
@@ -974,7 +988,8 @@
 				"Both (Send & Receive)": "both"
 			},
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"AES67Interface": {
@@ -989,7 +1004,8 @@
 			"type": "select",
 			"optionsURL": "api/settings/AES67Interface/options",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"AES67MulticastIP": {
@@ -1006,7 +1022,8 @@
 			"size": 15,
 			"maxlength": 15,
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"AES67Port": {
@@ -1023,7 +1040,8 @@
 			"max": 65535,
 			"step": 1,
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"AES67Channels": {
@@ -1043,7 +1061,8 @@
 				"8 (7.1)": 8
 			},
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"AES67SessionName": {
@@ -1060,7 +1079,8 @@
 			"size": 40,
 			"maxlength": 64,
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"AES67Latency": {
@@ -1078,7 +1098,8 @@
 			"step": 1,
 			"suffix": "ms",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"AES67SAPEnabled": {
@@ -1092,7 +1113,8 @@
 			"default": "1",
 			"type": "checkbox",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"AES67PTPEnabled": {
@@ -1106,7 +1128,8 @@
 			"default": "1",
 			"type": "checkbox",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"backgroundColor": {
@@ -1282,7 +1305,8 @@
 				"Auto": -1
 			},
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			],
 			"checkFile": [
 				"!/etc/fpp/container"
@@ -1361,7 +1385,8 @@
 			"tip": "During boot, the current IP addresses will be announced over the audio output.  This setting allows disabling this announcement for production use when FPP is connected to a FM transmitter or speakers.",
 			"type": "checkbox",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"PipeWirePassiveSinks": {
@@ -1375,7 +1400,8 @@
 			"restart": 0,
 			"reboot": 1,
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"AES67GraphClockPriority": {
@@ -1389,7 +1415,8 @@
 			"restart": 0,
 			"reboot": 0,
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"disableAudioVolumeSlider": {
@@ -1400,7 +1427,8 @@
 			"default": "0",
 			"type": "checkbox",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"PipeWireKeepOutputOpen": {
@@ -1413,7 +1441,8 @@
 			"default": "0",
 			"type": "checkbox",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"disableUIWarnings": {
@@ -2035,7 +2064,8 @@
 			"regex": "^\\([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\\-]*[a-zA-Z0-9])$",
 			"regexDesc": "Host names must contain only letters, numbers and hyphens",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			],
 			"exposedAsJSToPages": [
 				"index"
@@ -3038,7 +3068,8 @@
 			"level": 1,
 			"reboot": 1,
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"KioskTimeout": {
@@ -3053,7 +3084,8 @@
 			"level": 1,
 			"reboot": 1,
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"KioskRotate": {
@@ -3093,7 +3125,8 @@
 			"type": "checkbox",
 			"default": "0",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"Service_smbd_nmbd": {
@@ -3105,7 +3138,8 @@
 			"type": "checkbox",
 			"default": "0",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"Service_vsftpd": {
@@ -3117,7 +3151,8 @@
 			"type": "checkbox",
 			"default": "0",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"Service_MQTT_localbroker": {
@@ -3129,7 +3164,8 @@
 			"type": "checkbox",
 			"default": "0",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"AllowCrossOriginAPI": {
@@ -3444,7 +3480,8 @@
 			"restart": 2,
 			"optionsURL": "api/settings/VideoOutput/options",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"HardwareDecoding": {
@@ -3520,7 +3557,8 @@
 			"type": "select",
 			"optionsURL": "api/settings/TimeZone/options",
 			"platforms": [
-				"!MacOS"
+				"!MacOS",
+				"!Windows"
 			]
 		},
 		"fppBinDir": {

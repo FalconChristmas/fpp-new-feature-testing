@@ -1584,13 +1584,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['restoreFile'])) {
                                 // setup, which does not exist on a platform where FPP is not the
                                 // thing configuring the WiFi -- so the control is not shown there
                                 // and neither is the sentence describing it.
-                                if ($settings["Platform"] != "MacOS") { ?>, the holiday
+                                if (!PlatformIsDesktopOS()) { ?>, the holiday
                                 list gives it the dates of named holidays, and the regulatory domain
                                 decides which WiFi channels the adapter may use<? } else { ?>, and the
                                 holiday list gives it the dates of named holidays<? } ?>.</p>
                             <?
                             $extraData = "<div class='form-actions'>";
-                            if ($settings["Platform"] != "MacOS") {
+                            if (!PlatformIsDesktopOS()) {
                                 $extraData .= "<input type='button' class='buttons' value='Lookup Time Zone' onClick='GetTimeZone();'> ";
                             }
                             $extraData .= "<input type='button' class='buttons' value='Lookup Location' onClick='GetGeoLocation();'> " .

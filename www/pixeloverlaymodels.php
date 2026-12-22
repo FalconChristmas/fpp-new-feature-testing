@@ -20,7 +20,7 @@ foreach ($js as $fileName) {
     echo "FBInfo['$fileName'] = {};\n";
     $showAddFBButton = 1;
 
-    if ($settings["Platform"] == "MacOS" || !file_exists("/dev/$fileName")) {
+    if (PlatformIsDesktopOS() || !file_exists("/dev/$fileName")) {
         echo "FBInfo['$fileName'].Width = 150;\n";
         echo "FBInfo['$fileName'].Height = 100;\n";
     } else {

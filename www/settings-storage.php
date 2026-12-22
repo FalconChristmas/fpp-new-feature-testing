@@ -149,7 +149,7 @@ function PrintStorageDeviceSelect($platform)
     $found = 0;
     $values = array();
 
-    foreach (scandir("/dev/") as $fileName) {
+    foreach (DeviceNames() as $fileName) {
         if (
             (preg_match("/^sd[a-z][0-9]/", $fileName)) ||
             (preg_match("/^mmcblk[0-9]p[0-9]/", $fileName)) ||
