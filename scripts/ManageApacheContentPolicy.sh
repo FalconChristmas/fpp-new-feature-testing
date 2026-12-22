@@ -3,10 +3,10 @@
 # Some internal setup
 PATH="/sbin:/bin:/usr/sbin:/usr/bin"
 
-BINDIR=$(cd $(dirname $0) && pwd)
+BINDIR=$(cd "$(dirname "$0")" && pwd)
 
-. ${BINDIR}/common
-. ${BINDIR}/functions
+. "${BINDIR}"/common
+. "${BINDIR}"/functions
 
 #############################################################################
 
@@ -67,22 +67,22 @@ default_value() {
     }'
 
 # Generate local CSP JSON override file if NOT exists
-if [ ! -f $JSON_FILE ]; then
+if [ ! -f "$JSON_FILE" ]; then
     # Write JSON template content to file
-    echo "$json_struct_content" > $JSON_FILE
+    echo "$json_struct_content" > "$JSON_FILE"
 fi
 
 # Function to check if a key exists in the JSON file
 key_exists() {
     key=$1
-    jq --arg key "$key" 'has($key)' $JSON_FILE
+    jq --arg key "$key" 'has($key)' "$JSON_FILE"
 }
 
 # Function to check if a domain exists under a specific key in the JSON file
 domain_exists() {
     key=$1
     domain=$2
-    jq --arg key "$key" --arg domain "$domain" '(.[$key] // []) | index($domain)' $JSON_FILE
+    jq --arg key "$key" --arg domain "$domain" '(.[$key] // []) | index($domain)' "$JSON_FILE"
 }
 
 # Function to add a domain to the JSON file
@@ -111,11 +111,11 @@ remove_domain() {
 
 # Function to detect Cape Domains from cape config
 detectCapeDomains() {
-    if [ ! -f $MEDIADIR/tmp/cape-info.json ]; then
+    if [ ! -f "$MEDIADIR"/tmp/cape-info.json ]; then
         return
     fi
 
-    cape_json_data=$(cat $MEDIADIR/tmp/cape-info.json)
+    cape_json_data=$(cat "$MEDIADIR"/tmp/cape-info.json)
 
     # Extract base URLs
     header_cape_image_url=$(echo "$cape_json_data" | jq -r '.header_cape_image // empty' | sed -E 's|(https?://[^/]*).*|\1|')
@@ -123,12 +123,10 @@ detectCapeDomains() {
     vendor_url=$(echo "$cape_json_data" | jq -r '.vendor.url // empty' | sed -E 's|(https?://[^/]*).*|\1|')
     vendor_landing_page_url=$(echo "$cape_json_data" | jq -r '.vendor.landingPage // empty' | sed -E 's|(https?://[^/]*).*|\1|')
 
-    # Combine URLs and remove duplicates
-    urls=("$header_cape_image_url" "$vendor_image_url" "$vendor_url" "$vendor_landing_page_url")
-    distinct_urls=($(printf "%s\n" "${urls[@]}" | sort -u))
-
-    # Output the distinct URLs
-    echo "${distinct_urls[@]}"
+    # Combine URLs and remove duplicates.  No arrays here or below: the shell
+    # that runs this on Windows (busybox) has none.
+    printf "%s\n" "$header_cape_image_url" "$vendor_image_url" "$vendor_url" "$vendor_landing_page_url" |
+        grep . | sort -u | tr '\n' ' '
 }
 
 # Origins of the EEPROM vendor lists (cape-info.php's downloadable EEPROM
@@ -139,31 +137,33 @@ detectCapeDomains() {
 # the browser only if the redirect target is allowed too (seen with a vendor
 # whose index URL is www. and whose site redirects to the bare domain).
 detectEEPROMVendorDomains() {
-    if [ ! -f $MEDIADIR/tmp/eepromVendors.json ]; then
+    if [ ! -f "$MEDIADIR"/tmp/eepromVendors.json ]; then
         return
     fi
     local origins
-    origins=$(jq -r '.vendors | (if type == "object" then to_entries | map(.value) else . end) | .[] | .url // empty' $MEDIADIR/tmp/eepromVendors.json 2>/dev/null | sed -En 's|^(https?://[^/]*).*|\1|p')
-    local out=()
+    origins=$(jq -r '.vendors | (if type == "object" then to_entries | map(.value) else . end) | .[] | .url // empty' "$MEDIADIR"/tmp/eepromVendors.json 2>/dev/null | sed -En 's|^(https?://[^/]*).*|\1|p')
     local o host scheme
     for o in $origins; do
         scheme="${o%%://*}"
         host="${o#*://}"
-        out+=("$o")
+        echo "$o"
         # Pair bare and www. forms only for a plain two-label host (or its www.
         # form); a deeper host like raw.githubusercontent.com has no www. twin.
         if [[ "$host" == www.* ]]; then
-            out+=("$scheme://${host#www.}")
+            echo "$scheme://${host#www.}"
         elif [[ "$host" =~ ^[^.]+\.[^.]+$ ]]; then
-            out+=("$scheme://www.$host")
+            echo "$scheme://www.$host"
         fi
-    done
-    printf "%s\n" "${out[@]}" | sort -u | tr '\n' ' '
+    done | sort -u | tr '\n' ' '
 }
 
 # The device's IPv4 addresses, one per line.  hostname -I is Linux's; macOS
-# has no -I, so read them from ifconfig there.
+# has no -I, so read them from ifconfig there, and Windows has only ipconfig.
 local_ipv4_addresses() {
+  if [ "${FPPPLATFORM}" = "Windows" ]; then
+    ipconfig.exe | tr -d '\r' | sed -En 's/^.*IPv4[^:]*: *([0-9.]+).*$/\1/p'
+    return
+  fi
   { hostname -I 2>/dev/null || ifconfig 2>/dev/null | awk '/inet /{print $2}'; } | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'
 }
 
@@ -191,7 +191,7 @@ detect_local_websocket_origins() {
 
 # Function to detect the domain name of the device
 detect_systems_domainname() {
-  domain_name=$(hostname -d)
+  domain_name=$(hostname -d 2>/dev/null)
   if [ -z "$domain_name" ]; then
     #no domain name set
     return
@@ -381,7 +381,7 @@ EOL
 
 # Function to echo current JSON settings
 echo_current_settings() {
-    jq . $JSON_FILE
+    jq . "$JSON_FILE"
 }
 
 # Parse arguments

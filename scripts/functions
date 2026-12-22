@@ -64,7 +64,7 @@ stopFppdForRebuild() {
     if [ ! -f "/etc/fpp/container" ] && [ "${FPPPLATFORM}" != "MacOS" ]; then
         systemctl stop fppd
     else
-        ${SUDO} ${FPPDIR}/scripts/fppd_stop
+        ${SUDO} "${FPPDIR}"/scripts/fppd_stop
     fi
 }
 
@@ -75,9 +75,9 @@ cleanCompiledBinaries() {
     echo "in Clean stage"
 
 	if [ "x${FPPDIR}" = "x/opt/fpp" ]; then
-		cd ${FPPDIR}/src && ${SUDO} make clean
+		cd "${FPPDIR}"/src && ${SUDO} make clean
 	else
-		cd ${FPPDIR}/src && sudo -u ${FPPUSER} make clean
+		cd "${FPPDIR}"/src && sudo -u ${FPPUSER} make clean
 	fi
 
     for p in ${MEDIADIR}/plugins/*; do
@@ -85,9 +85,9 @@ cleanCompiledBinaries() {
             if [ -f "${p}/Makefile" ]; then
                 echo "Cleaning plugin $p"
                 if [ "x${FPPDIR}" = "x/opt/fpp" ]; then
-                    ${SUDO} make -C "${p}" -f "${p}/Makefile" SRCDIR=${FPPDIR}/src clean
+                    ${SUDO} make -C "${p}" -f "${p}/Makefile" SRCDIR="${FPPDIR}"/src clean
                 else
-                    sudo -u ${FPPUSER} make -C "${p}" -f "${p}/Makefile" SRCDIR=${FPPDIR}/src clean
+                    sudo -u ${FPPUSER} make -C "${p}" -f "${p}/Makefile" SRCDIR="${FPPDIR}"/src clean
                 fi
             fi
         fi
@@ -384,8 +384,8 @@ function DiscoverNoccHosts() {
     # until its next beacon, so on a Wi-Fi client the answers arrive late and no
     # helper is found.  "Enable NOCC discovery across Wireless Networks" (a Developer
     # setting, off by default) gives the answers 3 more seconds.
-    local -a nocc_env=()
-    [ "$(getSetting NoccDiscoverWireless)" = "1" ] && nocc_env=(NOCC_DISCOVER_TIMEOUT=3500ms)
+    local nocc_env=""
+    [ "$(getSetting NoccDiscoverWireless)" = "1" ] && nocc_env="NOCC_DISCOVER_TIMEOUT=3500ms"
     while read -r line; do
         # Accept only bare "host:port". An older nocc-daemon does not know the flag
         # and prints its whole usage text instead, which must not be parsed as hosts.
@@ -393,7 +393,7 @@ function DiscoverNoccHosts() {
             *[[:space:]]*) continue ;;
             *:[0-9]*)      out="${out} ${line}" ;;
         esac
-    done < <(env "${nocc_env[@]}" timeout 10 nocc-daemon -print-discovered-servers 2>/dev/null)
+    done < <(env ${nocc_env} timeout 10 nocc-daemon -print-discovered-servers 2>/dev/null)
     echo "${out# }"
 }
 
@@ -570,11 +570,11 @@ compileBinaries() {
 	BUILD_RC=0
 	if [ "x${FPPDIR}" = "x/opt/fpp" ]; then
 		${SUDO} pkill -x nocc-daemon 2>/dev/null || true
-		cd ${FPPDIR}/src && ${SUDO} make clean && ${SUDO} -E make -j ${CPUS} optimized
+		cd "${FPPDIR}"/src && ${SUDO} make clean && ${SUDO} -E make -j ${CPUS} optimized
 		BUILD_RC=$?
 	else
 		sudo -u ${FPPUSER} pkill -x nocc-daemon 2>/dev/null || true
-		cd ${FPPDIR}/src && sudo -u ${FPPUSER} make clean && sudo -u ${FPPUSER} make -j ${CPUS} optimized
+		cd "${FPPDIR}"/src && sudo -u ${FPPUSER} make clean && sudo -u ${FPPUSER} make -j ${CPUS} optimized
 		BUILD_RC=$?
 	fi
 
@@ -583,10 +583,10 @@ compileBinaries() {
             if [ -f "${p}/Makefile" ]; then
                 echo "Building plugin $p"
                 if [ "x${FPPDIR}" = "x/opt/fpp" ]; then
-                    ${SUDO} make -C "${p}" -f "${p}/Makefile" -j ${CPUS} SRCDIR=${FPPDIR}/src
+                    ${SUDO} make -C "${p}" -f "${p}/Makefile" -j ${CPUS} SRCDIR="${FPPDIR}"/src
                     ${SUDO} chown -R ${FPPUSER}:${FPPGROUP} "${p}"
                 else
-                    sudo -u ${FPPUSER} make -C "${p}" -f "${p}/Makefile" -j ${CPUS} SRCDIR=${FPPDIR}/src
+                    sudo -u ${FPPUSER} make -C "${p}" -f "${p}/Makefile" -j ${CPUS} SRCDIR="${FPPDIR}"/src
                 fi
             fi
         fi
@@ -612,25 +612,25 @@ compileBinaries() {
 runUserHookScript() {
 	if [ -f "${MEDIADIR}/scripts/UserCallbackHook.sh" ]
 	then
-		/bin/bash ${MEDIADIR}/scripts/UserCallbackHook.sh $1
+		/bin/bash "${MEDIADIR}"/scripts/UserCallbackHook.sh $1
 	fi
 }
 # These are normally run from fppd_start and fppd_stop
 runPreStartScripts() {
 	runUserHookScript preStart
 
-	/bin/ls -1 ${PLUGINDIR}/*/scripts/preStart.sh 2> /dev/null | while read FILE
+	/bin/ls -1 "${PLUGINDIR}"/*/scripts/preStart.sh 2> /dev/null | while read FILE
 	do
 		echo "Running: ${FILE}"
-		/bin/bash ${FILE}
+		/bin/bash "${FILE}"
 	done
 }
 
 runPostStartScripts() {
-	/bin/ls -1 ${PLUGINDIR}/*/scripts/postStart.sh 2> /dev/null | while read FILE
+	/bin/ls -1 "${PLUGINDIR}"/*/scripts/postStart.sh 2> /dev/null | while read FILE
 	do
 		echo "Running: ${FILE}"
-		/bin/bash ${FILE}
+		/bin/bash "${FILE}"
 	done
 
 	runUserHookScript postStart
@@ -639,18 +639,18 @@ runPostStartScripts() {
 runPreStopScripts() {
 	runUserHookScript preStop
 
-	/bin/ls -1 ${PLUGINDIR}/*/scripts/preStop.sh 2> /dev/null | while read FILE
+	/bin/ls -1 "${PLUGINDIR}"/*/scripts/preStop.sh 2> /dev/null | while read FILE
 	do
 		echo "Running: ${FILE}"
-		/bin/bash ${FILE}
+		/bin/bash "${FILE}"
 	done
 }
 
 runPostStopScripts() {
-	/bin/ls -1 ${PLUGINDIR}/*/scripts/postStop.sh 2> /dev/null | while read FILE
+	/bin/ls -1 "${PLUGINDIR}"/*/scripts/postStop.sh 2> /dev/null | while read FILE
 	do
 		echo "Running: ${FILE}"
-		/bin/bash ${FILE}
+		/bin/bash "${FILE}"
 	done
 
 	runUserHookScript postStop
@@ -661,7 +661,7 @@ runPostStopScripts() {
 # Handle calling a function directly
 #
 # Example: /opt/fpp/scripts/functions runPreStartScripts
-BASENAME=$(basename -- $0)
+BASENAME=$(basename -- "$0")
 if [ "${BASENAME}" = "functions" -a -n "$1" ]
 then
     "$@"

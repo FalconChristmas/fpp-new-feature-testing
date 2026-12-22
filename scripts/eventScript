@@ -1,12 +1,12 @@
 #!/bin/bash
 
-BINDIR=$(cd $(dirname $0) && pwd)
+BINDIR=$(cd "$(dirname "$0")" && pwd)
 
-. ${BINDIR}/common
-. ${BINDIR}/functions
+. "${BINDIR}"/common
+. "${BINDIR}"/functions
 
 export MEDIADIR FPPDIR CFGDIR CFGFILE SETTINGSFILE LOGDIR
-EXT=$(basename $1 | sed -e "s/.*\.\([^\.]*\)/\1/")
+EXT=$(basename "$1" | sed -e "s/.*\.\([^\.]*\)/\1/")
 
 if [ "x${EXT}" = "xsh" ]
 then
@@ -20,11 +20,11 @@ then
 elif [ "x${EXT}" = "xpy" ]
 then
 	exec /usr/bin/python3 "$@"
-elif [ -x $1 ]
+elif [ -x "$1" ]
 then
 	EXECUTABLE=$1
 	shift
-	exec $EXECUTABLE "$@"
+	exec "$EXECUTABLE" "$@"
 else
 	
 	echo "ERROR: Unknown file extension: ${EXT} on $1"

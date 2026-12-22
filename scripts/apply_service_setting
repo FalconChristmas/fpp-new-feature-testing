@@ -15,9 +15,9 @@
 # land after the "enable" had been skipped as already done, leaving the
 # setting on and the service off (issue #3107).
 
-BINDIR=$(cd $(dirname $0) && pwd)
+BINDIR=$(cd "$(dirname "$0")" && pwd)
 
-. ${BINDIR}/common
+. "${BINDIR}"/common
 
 SETTING=$1
 NOW=$2

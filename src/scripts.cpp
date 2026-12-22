@@ -140,11 +140,15 @@ pid_t RunScript(std::string script, std::string scriptArgs, std::vector<std::pai
     // and a blocking script entry waited on it forever.
     std::vector<std::string> argStrs;
     {
-        std::string userScriptStr = userScript;
-        for (auto& t : split(userScriptStr, ' ')) {
+        for (auto& t : split(script, ' ')) {
             if (!t.empty() && argStrs.size() < 125)
                 argStrs.push_back(t);
         }
+        // Prefixed only now: the directory may have a space in it.
+        if (argStrs.empty()) {
+            argStrs.push_back("");
+        }
+        argStrs[0] = FPP_DIR_SCRIPT("/") + argStrs[0];
 
         std::vector<std::string> parts = split(scriptArgs, ' ');
         std::string tmpPart = "";

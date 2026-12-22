@@ -1,6 +1,11 @@
 #!/bin/bash
 
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:${PATH}
+if [ -n "${FPP_DESKTOP_PATH:-}" ]; then
+    # Windows: the PATH the front door made.  It is separated by ";", so the one
+    # above has nothing in it, and a script that set its own has lost the rest.
+    PATH="${FPP_DESKTOP_PATH}"
+fi
 
 if [ "x$0" = "x-bash" ]
 then
@@ -17,7 +22,7 @@ FPPDIR=${FPPDIR:-$COMMON_PATH}
 # ask for a password: its "sudo" refuses.  The front door puts it first on the
 # PATH it hands down, but the PATH above (and a script that sets its own, as
 # ManageApacheContentPolicy.sh does) puts the real one ahead of it again.
-if [ -n "${FPP_DESKTOP:-}" ]; then
+if [ -n "${FPP_DESKTOP:-}" ] && [ -z "${FPP_DESKTOP_PATH:-}" ]; then
     PATH="${FPPDIR}/scripts/desktop-bin:${PATH}"
     export PATH
 fi
@@ -30,7 +35,7 @@ if [ -n "${FPP_MEDIA_DIR:-}" ]; then
     FPPHOME=$(dirname "${MEDIADIR}")
 elif [ -f "${FPPDIR}/www/media_root.txt" ]; then
     MEDIADIR=$(cat "${FPPDIR}/www/media_root.txt")
-    FPPHOME=$(dirname ${MEDIADIR})
+    FPPHOME=$(dirname "${MEDIADIR}")
 else
     FPPHOME="/home/fpp"
     MEDIADIR="${MEDIADIR:-${FPPHOME}/media}"
@@ -44,6 +49,9 @@ else
         FPPPLATFORM="MacOS"
         FPPUSER=$(whoami)
         FPPGROUP="staff"
+    elif [ "${FPPPLATFORM}" = "Windows_NT" ]; then
+        FPPPLATFORM="Windows"
+        FPPUSER=$(whoami)
     fi
 fi
 FPPBINDIR="${FPPDIR}/src"
@@ -83,7 +91,11 @@ export FPPHOME
 export FPPUSER
 export FPPGROUP
 export FPPPLATFORM
-export PATH=${PATHDIRS}:${PATH}
+if [ "${FPPPLATFORM}" = "Windows" ]; then
+    export PATH="${FPPDIR}/scripts;${FPPBINDIR};${PATH}"
+else
+    export PATH=${PATHDIRS}:${PATH}
+fi
 export LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}:${FPPDIR}/external/RF24:${FPPDIR}/lib:${FPPDIR}/src
 
 SUDO=${SUDO:-sudo -E}
@@ -98,7 +110,7 @@ PLUGINDIR="${PLUGINDIR:-${MEDIADIR}/plugins}"
 SETTINGSFILE="${SETTINGSFILE:-${MEDIADIR}/settings}"
 
 
-if [ "${FPPPLATFORM}" != "MacOS" ]; then
+if [ "${FPPPLATFORM}" != "MacOS" ] && [ "${FPPPLATFORM}" != "Windows" ]; then
     FPPVERSIONFILE="${FPPVERSIONFILE:-/etc/fpp/rfs_version}"
     FPPVERSION="${FPPVERSION:-0}"
     [ -f $FPPVERSIONFILE ] && FPPVERSION="$(cat ${FPPVERSIONFILE} | sed -e "s/[^0-9]//g")"
@@ -113,7 +125,7 @@ if [ "${FPPPLATFORM}" != "MacOS" ]; then
         OSVER="debian_${VERSION_ID}"
     fi
 else
-    SOURCE_VERSION=$(cd ${FPPDIR} ; git describe --dirty || git describe ${FPPDIR} || echo Unknown)
+    SOURCE_VERSION=$(cd "${FPPDIR}" ; git describe --dirty || git describe "${FPPDIR}" || echo Unknown)
     MAJOR_VERSION=$(echo ${SOURCE_VERSION} | cut -f1 -d\.)
     MINOR_VERSION=$(echo ${SOURCE_VERSION} | cut -f1 -d- | cut -f2 -d\.)
     if [ "$MINOR_VERSION" = "x" ]; then
@@ -130,11 +142,11 @@ export FPPVERSION
 
 #############################################################################
 makeLogDir() {
-	if [ ! -d ${LOGDIR} ]
+	if [ ! -d "${LOGDIR}" ]
 	then
-		mkdir -p ${LOGDIR}
-		chown ${FPPUSER}:${FPPGROUP} ${LOGDIR}
-		chmod 775 ${LOGDIR}
+		mkdir -p "${LOGDIR}"
+		chown ${FPPUSER}:${FPPGROUP} "${LOGDIR}"
+		chmod 775 "${LOGDIR}"
 	fi
 }
 
@@ -181,8 +193,8 @@ logOutput() {
 	then
 		makeLogDir
 
-		FILE=$(basename $0)
-		exec >> ${LOGDIR}/${FILE}.log 2>&1
+		FILE=$(basename "$0")
+		exec >> "${LOGDIR}"/"${FILE}".log 2>&1
 		echo "=========================================================================="
 		date
 	fi
@@ -199,10 +211,10 @@ teeOutput() {
 	then
 		makeLogDir
 
-		FILE=$(basename $0)
-		echo "==========================================================================" >> ${LOGDIR}/${FILE}.log
-		date >> ${LOGDIR}/${FILE}.log
-		exec > >(tee -a ${LOGDIR}/${FILE}.log)
+		FILE=$(basename "$0")
+		echo "==========================================================================" >> "${LOGDIR}"/"${FILE}".log
+		date >> "${LOGDIR}"/"${FILE}".log
+		exec > >(tee -a "${LOGDIR}"/"${FILE}".log)
 		exec 2>&1
 	fi
 }
@@ -213,7 +225,9 @@ teeOutput() {
 #   builtin plus EPOCHREALTIME and forks nothing. macOS ships bash 3.2, which has
 #   neither ("printf: `(': invalid format character"), so there it forks date(1)
 #   and the milliseconds read .000 -- BSD date has no sub-second field.
-if [ "${BASH_VERSINFO[0]:-0}" -ge 5 ]; then
+__bashMajor=${BASH_VERSION:-0}
+__bashMajor=${__bashMajor%%.*}
+if [ "${__bashMajor}" -ge 5 ]; then
 	fppLogStamp() {
 		local __now=${EPOCHREALTIME}
 		local __usec=${__now#*.}
@@ -250,7 +264,7 @@ fppdLogLine() {
 	makeLogDir
 	ensureLogFile "${LOGDIR}/fppd.log"
 	printf '%s %s(%s) [%s] %s\n' "${FPP_LOG_STAMP}" \
-		"$(basename $0)" "$$" "${__fac}" "$*" >> "${LOGDIR}/fppd.log"
+		"$(basename "$0")" "$$" "${__fac}" "$*" >> "${LOGDIR}/fppd.log"
 }
 
 # startOpLog <operation> <target> <logFile> [<facility>]
@@ -377,7 +391,7 @@ startUpgradeLog() {
 #   killed mid-write (or any bare printf) produces, i.e. the output most worth
 #   keeping. Same guard, same reason, in startOpLog above.
 startDaemonLog() {
-	FPP_PROG=$(basename $0)
+	FPP_PROG=$(basename "$0")
 	FPP_PROG_PID=$$
 	FPP_PROG_FACILITY="${1:-Startup}"
 	MYTTY=$(tty)
@@ -455,12 +469,12 @@ getSetting() {
         if [ -f "/usr/bin/flock" ]; then
             # Shared and waiting, so a PHP or fppd reader doesn't make this
             # return an empty value.  Read anyway on timeout.
-            exec {FD}<$CFGFILE
+            exec {FD}<"$CFGFILE"
             flock -s -w 5 ${FD} || echo "getSetting: ${CFGFILE} still locked after 5s, reading ${SETTING} anyway" >&2
-            grep -i --binary-files=text "^${SETTING}[[:space:]]*=.*" ${CFGFILE} | sed -E -e "s/^${SETTING}[[:space:]]*=[[:space:]]*(.*)/\1/" -e 's/"//g'
+            grep -i --binary-files=text "^${SETTING}[[:space:]]*=.*" "${CFGFILE}" | sed -E -e "s/^${SETTING}[[:space:]]*=[[:space:]]*(.*)/\1/" -e 's/"//g'
             exec {FD}<&-
         else
-            grep -i --binary-files=text "^${SETTING}[[:space:]]*=.*" ${CFGFILE} | sed -E -e "s/^${SETTING}[[:space:]]*=[[:space:]]*(.*)/\1/" -e 's/"//g'
+            grep -i --binary-files=text "^${SETTING}[[:space:]]*=.*" "${CFGFILE}" | sed -E -e "s/^${SETTING}[[:space:]]*=[[:space:]]*(.*)/\1/" -e 's/"//g'
         fi
     fi
 }
@@ -479,7 +493,7 @@ localWebURL() {
 
 getSettingLocked() {
     SETTING=$1
-    grep -i --binary-files=text "^${SETTING}[[:space:]]*=.*" ${CFGFILE} | sed -e "s/.*=[[:space:]]*//" -e 's/"//g'
+    grep -i --binary-files=text "^${SETTING}[[:space:]]*=.*" "${CFGFILE}" | sed -e "s/.*=[[:space:]]*//" -e 's/"//g'
 }
 
 # getSettingInfo SETTING_NAME ATTRIBUTE_NAME
@@ -489,7 +503,7 @@ getSettingInfo() {
     SETTING=$1
     ATTR=$2
 
-    cat $FPPDIR/www/settings.json | python -c "import sys,json; data = json.load(sys.stdin); print(data['settings']['${SETTING}']['${ATTR}'] if (('settings' in data) and ('${SETTING}' in data['settings']) and ('${ATTR}' in data['settings']['${SETTING}'])) else data['attributes']['${ATTR}'] if ('${ATTR}' in data['attributes']) else '');"
+    cat "$FPPDIR"/www/settings.json | python -c "import sys,json; data = json.load(sys.stdin); print(data['settings']['${SETTING}']['${ATTR}'] if (('settings' in data) and ('${SETTING}' in data['settings']) and ('${ATTR}' in data['settings']['${SETTING}'])) else data['attributes']['${ATTR}'] if ('${ATTR}' in data['attributes']) else '');"
 }
 
 setSetting() {
@@ -499,20 +513,20 @@ setSetting() {
     if [ -f "${CFGFILE}" ]; then
         if [ -f "/usr/bin/flock" ]; then
             # Wait rather than fail: callers run this directly.  Write anyway on timeout.
-            exec {FD}<$CFGFILE
+            exec {FD}<"$CFGFILE"
             flock -x -w 5 ${FD} || echo "setSetting: ${CFGFILE} still locked after 5s, writing ${SETTING} anyway" >&2
         fi
         OLD=$(getSettingLocked $SETTING)
         if [ "x${OLD}" != "x" ]; then
             if [ "${FPPPLATFORM}" == "MacOS" ]; then
-                sed -i '' -e "/^${SETTING} *= */d" ${CFGFILE}
+                sed -i '' -e "/^${SETTING} *= */d" "${CFGFILE}"
             else
-                sed -i -e "/^${SETTING} *= */d" ${CFGFILE}
+                sed -i -e "/^${SETTING} *= */d" "${CFGFILE}"
             fi
         fi
-        echo "${SETTING} = \"${VALUE}\"" >> ${CFGFILE}
+        echo "${SETTING} = \"${VALUE}\"" >> "${CFGFILE}"
         if [ "${FPPPLATFORM}" != "MacOS" ]; then
-            sed -i 's/\x0//g' ${CFGFILE}
+            sed -i 's/\x0//g' "${CFGFILE}"
         fi
         if [ -f "/usr/bin/flock" ]; then
             exec {FD}<&-
@@ -584,7 +598,7 @@ gracefullyReloadApacheConf() {
 # Handle calling a function directly
 #
 # Example: /opt/fpp/scripts/common setSetting Key Value
-BASENAME=$(basename -- $0)
+BASENAME=$(basename -- "$0")
 if [ "${BASENAME}" = "common" -a -n "${1:-}" ]
 then
     "$@"

@@ -147,6 +147,17 @@ locked_root() {
     fi
 }
 
+# Windows: from the identifier its setup gives each installation, hashed, since
+# that one is meant to stay on the computer.  Before the rest, which busybox's
+# shell cannot read (BASH_REMATCH and arrays).
+if [ "$(uname)" = "Windows_NT" ]; then
+    GUID=$(reg.exe query 'HKLM\SOFTWARE\Microsoft\Cryptography' /v MachineGuid 2>/dev/null | tr -d '\r' | awk '/MachineGuid/{print $3}')
+    if [ ${#GUID} -ge 32 ]; then
+        emit "$(printf 'fpp:%s' "$GUID" | sha256sum | sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12}).*/\1-\2-\3-\4-\5/')" "machineguid"
+    fi
+    emit "Unknown" "none"
+fi
+
 #
 # A candidate is usable only if it is a single whitespace-free token of at
 # least 6 characters that is not all zeros/f's and is not denylisted.
@@ -425,7 +436,7 @@ if [ -f $UUIDFILE ]; then
         # survives the container being recreated -- so create the directory
         # rather than skipping the mirror when it is not there yet.
         MEDIADIR=$(dirname $UUIDMEDIAFILE)
-        if [ ! -d "$MEDIADIR" ] && [ -d "$(dirname $MEDIADIR)" ]; then
+        if [ ! -d "$MEDIADIR" ] && [ -d "$(dirname "$MEDIADIR")" ]; then
             mkdir -p "$MEDIADIR" 2>/dev/null || sudo mkdir -p "$MEDIADIR" 2>/dev/null
         fi
         if [ -d "$MEDIADIR" ] && [ "$(cat $UUIDMEDIAFILE 2>/dev/null)" != "$UUID" ]; then

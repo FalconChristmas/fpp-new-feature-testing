@@ -1,8 +1,8 @@
 #!/bin/bash
 
-BINDIR=$(cd $(dirname $0) && pwd)
+BINDIR=$(cd "$(dirname "$0")" && pwd)
 
-. ${BINDIR}/common
+. "${BINDIR}"/common
 
 # Unified upgrade logging -> logs/fpp_system_upgrades.log. Usually reached as a nested
 # step of git_pull / git_branch / upgrade_FPP, whose tee is already installed; the
