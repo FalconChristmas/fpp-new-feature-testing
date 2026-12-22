@@ -1,0 +1,2 @@
+# A Windows checkout must keep the line endings of the shell scripts it runs.
+* -text

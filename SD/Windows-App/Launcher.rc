@@ -1,0 +1,23 @@
+#include <winver.h>
+
+1 ICON "FPP.ico"
+
+1 VERSIONINFO
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Falcon Christmas"
+            VALUE "FileDescription", "FPP (Falcon Player)"
+            VALUE "ProductName", "FPP"
+            VALUE "OriginalFilename", "FPP.exe"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
