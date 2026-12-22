@@ -1267,11 +1267,39 @@ void Playlist::StopNowAllLevelsImpl(int forceStop) {
     PlaylistTransitionGuard guard;
     bool wasStopping = tl_stoppingAllLevels;
     tl_stoppingAllLevels = true;
-    std::shared_ptr<Playlist> cur = Player::INSTANCE.PlaylistSnapshot();
-    int levels = cur ? cur->GetLevelCount() : 0;
-    for (int i = 0; i < levels && cur && cur->getPlaylistStatus() != FPP_STATUS_IDLE; i++) {
+    // Every level is locked before the first is stopped, so the stack counted
+    // here is the one that is stopped.  Read without the locks, a playlist
+    // being inserted at that moment was missed: only the one it interrupted
+    // was stopped, and the insert played on.  One ending read as idle, and
+    // the playlist it handed back to played on.  Child before parent, the
+    // order SetIdle() takes them in.
+    std::vector<std::shared_ptr<Playlist>> levels;
+    std::vector<std::unique_lock<std::recursive_mutex>> locks; // after levels: let go first
+    while (levels.empty()) {
+        std::shared_ptr<Playlist> top = Player::INSTANCE.PlaylistSnapshot();
+        if (!top) {
+            break;
+        }
+        std::unique_lock<std::recursive_mutex> lck(top->m_playlistMutex);
+        if (!top->CurrentIfNotThis()) {
+            levels.push_back(std::move(top));
+            locks.push_back(std::move(lck));
+        }
+    }
+    while (!levels.empty()) {
+        std::shared_ptr<Playlist> par = levels.back()->m_parent.load();
+        if (!par) {
+            break;
+        }
+        locks.emplace_back(par->m_playlistMutex);
+        levels.push_back(std::move(par));
+    }
+    for (size_t i = 0; i < levels.size(); i++) {
+        std::shared_ptr<Playlist> cur = Player::INSTANCE.PlaylistSnapshot();
+        if (cur->getPlaylistStatus() == FPP_STATUS_IDLE) {
+            break;
+        }
         cur->StopNowImpl(forceStop);
-        cur = Player::INSTANCE.PlaylistSnapshot();
     }
     tl_stoppingAllLevels = wasStopping;
 }
@@ -1344,7 +1372,11 @@ void Playlist::Pause() {
     if (IsPlaying()) {
         PlaylistEntryBase* entry = CurrentEntry();
         if (entry && entry->IsPlaying()) {
-            entry->Pause();
+            // Once only: the entry works out where it is from a clock, or an
+            // output, that is no longer its own while it is paused.
+            if (!entry->IsPaused()) {
+                entry->Pause();
+            }
             if (entry->IsPaused() && m_status != FPP_STATUS_PLAYLIST_PAUSED) {
                 m_statusBeforePause = m_status;
                 m_status = FPP_STATUS_PLAYLIST_PAUSED;
@@ -1368,6 +1400,8 @@ void Playlist::Resume() {
         // paused entry forever, never finishing the stop.
         PlaylistEntryBase* entry = CurrentEntry();
         bool statusPaused = (m_status == FPP_STATUS_PLAYLIST_PAUSED);
+        // Whatever still waits to be inserted now waits for this entry to end.
+        m_insertedPlaylistImmediate = false;
         if (statusPaused || (entry && entry->IsPaused())) {
             if (entry) {
                 entry->Resume();
@@ -1587,7 +1621,7 @@ int Playlist::Process(void) {
     }
 
     Playlist* pl = nullptr;
-    if (m_currentSection->at(m_sectionPosition)->IsPaused() && !m_insertedPlaylist.empty()) {
+    if (m_currentSection->at(m_sectionPosition)->IsPaused() && !m_insertedPlaylist.empty() && m_insertedPlaylistImmediate) {
         if ((pl = SwitchToInsertedPlaylist()) == nullptr) {
             // The insert was refused (nesting limit) or failed to start.  A
             // failed start already resumed us from the child's SetIdle; a
@@ -2055,6 +2089,7 @@ Playlist* Playlist::SwitchToInsertedPlaylist(bool isStopping) {
             LogErr(VB_PLAYLIST, "Not inserting playlist '%s': the playlist it interrupts is not owned by the player\n",
                    m_insertedPlaylist.c_str());
             m_insertedPlaylist = "";
+            m_insertedPlaylistImmediate = false;
             return nullptr;
         }
 
@@ -2072,6 +2107,7 @@ Playlist* Playlist::SwitchToInsertedPlaylist(bool isStopping) {
                    m_insertedPlaylist.c_str(), depth - 1);
             WarningHolder::AddWarningTimeout(60, 24, "Recursive playlist: too many nested inserts trying to start '" + m_insertedPlaylist + "'");
             m_insertedPlaylist = "";
+            m_insertedPlaylistImmediate = false;
             return nullptr;
         }
 
@@ -2079,12 +2115,18 @@ Playlist* Playlist::SwitchToInsertedPlaylist(bool isStopping) {
         // alive across the start attempt below, before it is published.
         std::shared_ptr<Playlist> plRef = Player::INSTANCE.CreatePlaylist(newParent);
         Playlist* pl = plRef.get();
+        // Taken before the start: a command in the first entry runs inside
+        // PlayImpl(), while we are still the current playlist, so an insert it
+        // makes lands in these members.
         std::string plname = m_insertedPlaylist;
+        int plStart = m_insertedPlaylistPosition;
+        int plEnd = m_insertedPlaylistEndPosition;
+        m_insertedPlaylist = "";
+        m_insertedPlaylistImmediate = false;
         // PlayImpl, not Play: this runs inside the parent's transition
         // (depth > 1) and the child MUST start inline as part of the switch —
         // the public Play() would defer it.
-        pl->PlayImpl(m_insertedPlaylist.c_str(), m_insertedPlaylistPosition, 0, m_scheduleEntry, m_insertedPlaylistEndPosition);
-        m_insertedPlaylist = "";
+        pl->PlayImpl(plname, plStart, 0, m_scheduleEntry, plEnd);
         // An instance is condemned to PL_CLEANUPS only once it is no longer
         // the current playlist — the drain drops the owning reference
         // unconditionally, so condemning the instance the player is still
@@ -2092,6 +2134,15 @@ Playlist* Playlist::SwitchToInsertedPlaylist(bool isStopping) {
         // `this` waits until the replacement is known to be playing.
         if (pl->IsPlaying()) {
             LogDebug(VB_PLAYLIST, "Switching to inserted playlist '%s'\n", plname.c_str());
+            if (!m_insertedPlaylist.empty()) {
+                // Inserted by pl's own first entry, so it goes after that
+                // entry, not after ours.  No lock: pl isn't published yet.
+                pl->m_insertedPlaylist = m_insertedPlaylist;
+                pl->m_insertedPlaylistPosition = m_insertedPlaylistPosition;
+                pl->m_insertedPlaylistEndPosition = m_insertedPlaylistEndPosition;
+                m_insertedPlaylist = "";
+                m_insertedPlaylistImmediate = false;
+            }
             Player::INSTANCE.SetCurrentPlaylist(pl);
             if (replaceSelf) {
                 m_parent = nullptr;
@@ -2149,6 +2200,7 @@ void Playlist::SetIdle(bool exit) {
     // An insert still waiting for the current item to end goes with the
     // playlist it was for.  Not in Cleanup(), which a reload also runs.
     m_insertedPlaylist = "";
+    m_insertedPlaylistImmediate = false;
 
     bool publishIdle = true;
     // Walk up past parents that are already condemned to PL_CLEANUPS — making
@@ -2359,6 +2411,11 @@ void Playlist::InsertPlaylistImmediate(const std::string& filename, const int po
         m_insertedPlaylist = filename;
         m_insertedPlaylistPosition = position;
         m_insertedPlaylistEndPosition = endPosition;
+        // Nothing pauses in the gap between items, or on an entry that can't
+        // pause (a command, say).  The insert then waits for the current entry
+        // to end, and a later Pause from the user must not start it.
+        PlaylistEntryBase* entry = CurrentEntry();
+        m_insertedPlaylistImmediate = entry && entry->IsPaused();
     }
 }
 
@@ -3305,6 +3362,21 @@ Json::Value Playlist::GetMqttStatusJSON(void) {
 
 void Playlist::GetCurrentStatus(Json::Value& result) {
     std::unique_lock<std::recursive_mutex> lck(m_playlistMutex);
+    // The caller took its snapshot of the current playlist before it got our
+    // lock, and the player can have moved on in between.  When an inserted
+    // playlist ends, SetIdle() goes idle, clears the name and entries, and
+    // hands the player back to the playlist it interrupted, all under our
+    // lock: a read waiting for it then found an idle playlist with no name
+    // while the show carried on.  Read the playlist that is current now, as
+    // the commands do.  Our lock is let go first, so the forward takes only
+    // the lock a fresh read would take.
+    if (std::shared_ptr<Playlist> cur = CurrentIfNotThis()) {
+        lck.unlock();
+        return cur->GetCurrentStatus(result);
+    }
+    // Under the same lock as the fields below, so "status" describes the same
+    // playlist at the same moment they do.
+    result["status"] = (int)m_status.load();
     if (m_status == FPP_STATUS_IDLE || m_currentSection == nullptr) {
         result["repeat_mode"] = "0";
         result["current_playlist"]["description"] = "";
@@ -3401,10 +3473,18 @@ void Playlist::GetCurrentStatus(Json::Value& result) {
             result["time_elapsed"] = secondsToTime(secsElapsed);
             result["time_remaining"] = secondsToTime(secsRemaining);
         } else {
-            // Normal item progress
-            int msecs = ple->GetElapsedMS();
+            // Normal item progress.  A finished entry has played out and this
+            // playlist has not moved past it yet: an inserted playlist took
+            // over the player while this read waited for our lock, or an
+            // insert has just handed the player back and our next Process()
+            // has not advanced.  Its media is closed by then, so
+            // GetElapsedMS() says 0 and the entry read as restarted with its
+            // whole length to go; the global sequence fields below belong to
+            // whatever plays next.  Report it at its end instead.
+            const bool finished = ple->IsFinished();
+            int msecs = finished ? ple->GetLengthInMS() : ple->GetElapsedMS();
             int secsElapsed = (int)(msecs / 1000);
-            int secsRemaining = (int)((ple->GetLengthInMS() - ple->GetElapsedMS()) / 1000);
+            int secsRemaining = finished ? 0 : (int)((ple->GetLengthInMS() - ple->GetElapsedMS()) / 1000);
             
             std::string currentSeq;
             std::string currentSong;
@@ -3418,8 +3498,10 @@ void Playlist::GetCurrentStatus(Json::Value& result) {
             } else if (type == "sequence") {
                 PlaylistEntrySequence* seq = dynamic_cast<PlaylistEntrySequence*>(ple);
                 currentSeq = seq->GetSequenceName();
-                secsElapsed = sequence->m_seqMSElapsed / 1000;
-                secsRemaining = sequence->m_seqMSRemaining / 1000;
+                if (!finished) {
+                    secsElapsed = sequence->m_seqMSElapsed / 1000;
+                    secsRemaining = sequence->m_seqMSRemaining / 1000;
+                }
             } else if (type == "script") {
                 PlaylistEntryScript* scr = dynamic_cast<PlaylistEntryScript*>(ple);
                 currentSeq = scr->GetScriptName();

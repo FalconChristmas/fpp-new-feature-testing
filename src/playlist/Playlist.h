@@ -316,6 +316,13 @@ private:
     std::vector<int> m_leadInRows;
     std::vector<int> m_mainRows;
     std::vector<int> m_leadOutRows;
+
+    // True only when the waiting insert came from InsertPlaylistImmediate()
+    // and the current entry is paused to make room for it.  Process() starts
+    // the waiting insert over a paused entry only then: any other insert that
+    // is waiting while the user pauses the playlist must wait for the paused
+    // entry to resume and finish, not start at once.
+    bool m_insertedPlaylistImmediate = false;
 };
 
 // Source-compatibility façade for the old `extern Playlist* playlist;` global.
