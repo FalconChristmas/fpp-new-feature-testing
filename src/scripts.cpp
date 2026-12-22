@@ -12,6 +12,7 @@
 
 #include "fpp-pch.h"
 
+#include <algorithm>
 #include <cstring>
 #include <errno.h>
 #include <memory>
@@ -26,9 +27,63 @@
 #include "settings.h"
 #include "commands/Commands.h"
 
+#include "SpawnProcess.h"
 #include "scripts.h"
 
+#ifdef PLATFORM_WINDOWS
+#define environ _environ
+#else
 extern char** environ;
+#endif
+
+std::string FindScript(const std::string& base) {
+#ifdef PLATFORM_WINDOWS
+    // A plugin may have one for Windows and one for everything else.
+    static const char* const extensions[] = { ".ps1", ".cmd", ".bat", "", ".sh", ".pl", ".php", ".py" };
+#else
+    static const char* const extensions[] = { "", ".sh", ".pl", ".php", ".py" };
+#endif
+    for (auto ext : extensions) {
+        if (FileExists(base + ext)) {
+            return base + ext;
+        }
+    }
+    return "";
+}
+
+void UseEventScript(SpawnOptions& o, const std::vector<std::string>& args) {
+#ifdef PLATFORM_WINDOWS
+    // The script itself, in the interpreter for its kind (fpp_spawn()), and
+    // here what eventScript sets for it: eventScript is a shell script, and
+    // a PowerShell or cmd one has no use for a shell around it.
+    o.program = args[0];
+    o.args = args;
+    if (!o.setEnv) {
+        for (char** e = environ; e && *e; e++) {
+            o.env.push_back(*e);
+        }
+        o.setEnv = true;
+    }
+    const std::string media = getFPPMediaDir();
+    const std::pair<const char*, std::string> vars[] = {
+        { "MEDIADIR", media },
+        { "FPPDIR", FPP_DIR },
+        { "CFGDIR", media + "/config" },
+        { "CFGFILE", media + "/settings" },
+        { "SETTINGSFILE", media + "/settings" },
+        { "LOGDIR", media + "/logs" },
+    };
+    for (auto& [name, value] : vars) {
+        const std::string prefix = std::string(name) + "=";
+        std::erase_if(o.env, [&](const std::string& e) { return e.starts_with(prefix); });
+        o.env.push_back(prefix + value);
+    }
+#else
+    o.program = FPP_DIR + "/scripts/eventScript";
+    o.args = { "eventScript" };
+    o.args.insert(o.args.end(), args.begin(), args.end());
+#endif
+}
 
 /*
  * Fork and run a script with accompanying args
@@ -46,7 +101,6 @@ static constexpr int WARNING_ID_SCRIPT_OUTSIDE_DIR = 70;
 pid_t RunScript(std::string script, std::string scriptArgs, std::vector<std::pair<std::string, std::string>> envVars) {
     pid_t pid = 0;
     char userScript[1024];
-    char eventScript[1024];
 
     LogDebug(VB_COMMAND, "Script %s:  Args: %s\n", script.c_str(), scriptArgs.c_str());
 
@@ -55,7 +109,13 @@ pid_t RunScript(std::string script, std::string scriptArgs, std::vector<std::pai
     // arrive from dynamic playlist sources (a remote URL) and from commands,
     // not just from the UI's script picker.  Everything up to the first space
     // is the path; the rest are arguments.
+#ifdef PLATFORM_WINDOWS
+    // Backslashes separate directories too, and ".." is looked for by "/".
     std::string scriptPath = script.substr(0, script.find(' '));
+    std::replace(scriptPath.begin(), scriptPath.end(), '\\', '/');
+#else
+    std::string scriptPath = script.substr(0, script.find(' '));
+#endif
     for (auto& part : split(scriptPath, '/')) {
         if (part == "..") {
             LogErr(VB_COMMAND, "RunScript: refusing script outside the scripts directory: %s\n", script.c_str());
@@ -72,13 +132,6 @@ pid_t RunScript(std::string script, std::string scriptArgs, std::vector<std::pai
         return -1;
     }
 
-    // Setup the wrapper
-    n = snprintf(eventScript, sizeof(eventScript), "%s/scripts/eventScript", FPP_DIR.c_str());
-    if (n < 0 || n >= (int)sizeof(eventScript)) {
-        LogWarn(VB_COMMAND, "RunScript: eventScript path truncated\n");
-        eventScript[sizeof(eventScript) - 1] = '\0';
-    }
-
     // Everything the child needs is built here, before fork().  fppd is
     // multithreaded, and after fork() the child may only make async-signal-
     // safe calls: it used to read a setting (a lock), log (locks), strdup and
@@ -88,9 +141,8 @@ pid_t RunScript(std::string script, std::string scriptArgs, std::vector<std::pai
     std::vector<std::string> argStrs;
     {
         std::string userScriptStr = userScript;
-        argStrs.push_back(userScriptStr.substr(0, userScriptStr.find(' ')));
         for (auto& t : split(userScriptStr, ' ')) {
-            if (!t.empty() && argStrs.size() < 126)
+            if (!t.empty() && argStrs.size() < 125)
                 argStrs.push_back(t);
         }
 
@@ -98,7 +150,7 @@ pid_t RunScript(std::string script, std::string scriptArgs, std::vector<std::pai
         std::string tmpPart = "";
         std::string quote = "";
         for (int p = 0; p < parts.size(); p++) {
-            if (argStrs.size() >= 127) {
+            if (argStrs.size() >= 126) {
                 LogWarn(VB_COMMAND, "RunScript: too many args, truncating\n");
                 break;
             }
@@ -156,39 +208,17 @@ pid_t RunScript(std::string script, std::string scriptArgs, std::vector<std::pai
         addEnv(ev.first, ev.second);
     }
 
-    std::vector<char*> argv;
-    argv.reserve(argStrs.size() + 1);
-    for (auto& a : argStrs)
-        argv.push_back(const_cast<char*>(a.c_str()));
-    argv.push_back(nullptr);
-    std::vector<char*> envp;
-    envp.reserve(envStrs.size() + 1);
-    for (auto& e : envStrs)
-        envp.push_back(const_cast<char*>(e.c_str()));
-    envp.push_back(nullptr);
-
-    const std::string scriptDir = FPP_DIR_SCRIPT("");
     const int daemonize = getSettingInt("daemonize");
-    static const char chdirFailed[] = "RunScript: unable to change to the scripts directory\n";
-    static const char execFailed[] = "RunScript: execve() of the eventScript wrapper failed\n";
-
-    pid = fork();
-
-    if (pid == 0) // Event Script process: async-signal-safe calls only
-    {
-        CloseOpenFiles(daemonize);
-        if (chdir(scriptDir.c_str())) {
-            if (!daemonize)
-                (void)!write(2, chdirFailed, sizeof(chdirFailed) - 1);
-            _exit(EXIT_FAILURE);
-        }
-        execve(eventScript, argv.data(), envp.data());
-        if (!daemonize)
-            (void)!write(2, execFailed, sizeof(execFailed) - 1);
-        _exit(EXIT_FAILURE);
-    }
+    SpawnOptions o;
+    o.env = envStrs;
+    o.setEnv = true;
+    UseEventScript(o, argStrs);
+    o.dir = FPP_DIR_SCRIPT("");
+    o.closeFiles = true;
+    o.reportErrors = !daemonize;
+    pid = SpawnProcess(o);
     if (pid < 0) {
-        LogErr(VB_COMMAND, "RunScript: fork() failed: %s\n", FPPstrerror(errno));
+        LogErr(VB_COMMAND, "RunScript: could not start the script: %s\n", FPPstrerror(errno));
     }
     return pid;
 }

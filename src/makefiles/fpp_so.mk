@@ -136,6 +136,7 @@ OBJECTS_fpp_so += \
 	Scheduler.o \
 	ScheduleEntry.o \
 	scripts.o \
+	SpawnProcess.o \
 	sensors/IIOSensorSource.o \
 	sensors/MultiSensorSource.o \
 	sensors/MuxSensorSource.o \

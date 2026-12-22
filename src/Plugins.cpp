@@ -14,6 +14,7 @@
 
 #include "fpp-json.h"
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <poll.h>
@@ -52,6 +53,8 @@
 #include "EPollManager.h"
 #include "Timers.h"
 #include "Plugins.h"
+#include "SpawnProcess.h"
+#include "scripts.h"
 
 PluginManager PluginManager::INSTANCE;
 
@@ -353,32 +356,24 @@ public:
     }
 
     virtual std::unique_ptr<Result> run(const std::vector<std::string>& args) override {
-        // Everything the child needs is built before the fork: fppd is
-        // threaded, and a child that allocates or logs can block forever on a
-        // lock another thread held at the fork (see PlaylistCallback::run()).
         std::string eventScript = directory + "/" + script;
         std::string mediaDir = "MEDIADIR=" + getFPPMediaDir();
         std::string fppDir = "FPPDIR=" + getFPPDDir();
         std::string pluginDir = "SCRIPTDIR=" + directory;
-        std::vector<const char*> envs = { mediaDir.c_str(), fppDir.c_str(), pluginDir.c_str(), nullptr };
-        std::vector<const char*> sargs;
-        sargs.push_back(eventScript.c_str());
-        for (auto& a : args) {
-            sargs.push_back(a.c_str());
-        }
-        sargs.push_back(nullptr);
+        SpawnOptions o;
+        o.program = eventScript;
+        o.args = { eventScript };
+        o.args.insert(o.args.end(), args.begin(), args.end());
+        o.env = { mediaDir, fppDir, pluginDir };
+        o.setEnv = true;
         LogDebug(VB_PLUGIN, "Calling %s for command: %s\n", script.c_str(), name.c_str());
 
-        int pid = fork();
+        pid_t pid = SpawnProcess(o);
         if (pid == -1) {
             // Usually out of memory.  This runs on whatever thread ran the
             // command, so exiting took all of fppd down for one plugin call.
-            LogErr(VB_PLUGIN, "Failed to fork for plugin command %s: %s\n", name.c_str(), FPPstrerror(errno));
+            LogErr(VB_PLUGIN, "Failed to start the script for plugin command %s: %s\n", name.c_str(), FPPstrerror(errno));
             return std::make_unique<Command::ErrorResult>(name + " failed: could not start the script");
-        }
-        if (pid == 0) {
-            execve(eventScript.c_str(), (char* const*)&sargs[0], (char* const*)&envs[0]);
-            _exit(EXIT_FAILURE);
         }
         LogExcess(VB_PLUGIN, "Command parent process, resuming work.\n");
         waitpid(pid, nullptr, 0);
@@ -701,33 +696,12 @@ FPPPlugins::Plugin* PluginManager::loadUserPlugin(const std::string& name, bool 
     // the plugin's descriptions.json below and the ones a C++ plugin registers
     // from its own constructor, which runs inside loadSHLIBPlugin().
     CommandRecorder recordCommands(mPluginCommands, name);
-    std::string filename = FPP_DIR_PLUGIN("/" + name + "/callbacks");
-    bool found = false;
-
-    if (FileExists(filename)) {
-        printf("Found callback with no extension");
-        found = true;
-    } else {
-        std::vector<std::string> extensions;
-        extensions.push_back(std::string(".sh"));
-        extensions.push_back(std::string(".pl"));
-        extensions.push_back(std::string(".php"));
-        extensions.push_back(std::string(".py"));
-
-        for (std::vector<std::string>::iterator i = extensions.begin(); i != extensions.end(); ++i) {
-            std::string tmpFilename = filename + *i;
-            if (FileExists(tmpFilename.c_str())) {
-                filename += *i;
-                found = true;
-            }
-        }
-    }
+    std::string filename = FindScript(FPP_DIR_PLUGIN("/" + name + "/callbacks"));
     // Registered with CommandManager, so the CommandRecorder above attributes
     // these to the plugin along with everything else it adds.
     LoadPluginCommands(name);
 
-    std::string eventScript = FPP_DIR + "/scripts/eventScript";
-    if (!found) {
+    if (filename.empty()) {
         LogExcess(VB_PLUGIN, "No callbacks supported by plugin: '%s'\n", name.c_str());
         return nullptr;
     }
@@ -745,67 +719,63 @@ FPPPlugins::Plugin* PluginManager::loadUserPlugin(const std::string& name, bool 
         return nullptr;
     }
 
-    if ((pid = fork()) == -1) {
-        LogErr(VB_PLUGIN, "Plugin %s: failed to fork for %s --list: %s; not loading it\n",
+    SpawnOptions o;
+    UseEventScript(o, { filename, "--list" });
+    o.out = output_pipe[1];
+    // So a timeout below can end the script and anything it started.
+    o.ownGroup = true;
+    fcntl(output_pipe[0], F_SETFD, FD_CLOEXEC);
+    pid = SpawnProcess(o);
+    if (pid == -1) {
+        LogErr(VB_PLUGIN, "Plugin %s: failed to start %s --list: %s; not loading it\n",
                name.c_str(), filename.c_str(), FPPstrerror(errno));
         close(output_pipe[0]);
         close(output_pipe[1]);
         return nullptr;
     }
 
-    if (pid == 0) {
-        // Its own process group, so a timeout below can end the script and
-        // anything it started.
-        setpgid(0, 0);
-        dup2(output_pipe[1], STDOUT_FILENO);
-        close(output_pipe[1]);
-        close(output_pipe[0]);
-        execl(eventScript.c_str(), "eventScript", filename.c_str(), "--list", NULL);
-        _exit(EXIT_FAILURE);
-    } else {
-        close(output_pipe[1]);
+    close(output_pipe[1]);
 
-        // This runs at startup, so a plugin whose script never answers (stuck
-        // on a network, say) would keep fppd from ever starting. Give it a
-        // while, then give up on the plugin.
-        constexpr int LIST_TIMEOUT_MS = 10000;
-        long long deadline = GetMonotonicTimeMS() + LIST_TIMEOUT_MS;
-        bool timedOut = false;
-        while (true) {
-            long long left = deadline - GetMonotonicTimeMS();
-            struct pollfd pfd = { output_pipe[0], POLLIN, 0 };
-            int pr = left > 0 ? poll(&pfd, 1, (int)left) : 0;
-            if (pr < 0 && errno == EINTR) {
-                continue;
-            }
-            if (pr <= 0) {
-                timedOut = (pr == 0);
-                break;
-            }
-            bytes_read = read(output_pipe[0], readbuffer, sizeof(readbuffer) - 1);
-
-            if (bytes_read <= 0)
-                break;
-
-            readbuffer[bytes_read] = '\0';
-            callback_list += readbuffer;
+    // This runs at startup, so a plugin whose script never answers (stuck
+    // on a network, say) would keep fppd from ever starting. Give it a
+    // while, then give up on the plugin.
+    constexpr int LIST_TIMEOUT_MS = 10000;
+    long long deadline = GetMonotonicTimeMS() + LIST_TIMEOUT_MS;
+    bool timedOut = false;
+    while (true) {
+        long long left = deadline - GetMonotonicTimeMS();
+        struct pollfd pfd = { output_pipe[0], POLLIN, 0 };
+        int pr = left > 0 ? poll(&pfd, 1, (int)left) : 0;
+        if (pr < 0 && errno == EINTR) {
+            continue;
         }
-        close(output_pipe[0]);
-
-        if (timedOut) {
-            kill(-pid, SIGKILL);
-            waitpid(pid, NULL, 0);
-            LogErr(VB_PLUGIN, "Plugin %s: %s --list did not answer within %d seconds; not loading it\n",
-                   name.c_str(), filename.c_str(), LIST_TIMEOUT_MS / 1000);
-            WarningHolder::AddWarning(5, "Could not load plugin " + name);
-            return nullptr;
+        if (pr <= 0) {
+            timedOut = (pr == 0);
+            break;
         }
+        bytes_read = read(output_pipe[0], readbuffer, sizeof(readbuffer) - 1);
 
-        TrimWhiteSpace(callback_list);
+        if (bytes_read <= 0)
+            break;
 
-        LogExcess(VB_PLUGIN, "Callback output: (%s)\n", callback_list.c_str());
-        waitpid(pid, NULL, 0);
+        readbuffer[bytes_read] = '\0';
+        callback_list += readbuffer;
     }
+    close(output_pipe[0]);
+
+    if (timedOut) {
+        kill(-pid, SIGKILL);
+        waitpid(pid, NULL, 0);
+        LogErr(VB_PLUGIN, "Plugin %s: %s --list did not answer within %d seconds; not loading it\n",
+               name.c_str(), filename.c_str(), LIST_TIMEOUT_MS / 1000);
+        WarningHolder::AddWarning(5, "Could not load plugin " + name);
+        return nullptr;
+    }
+
+    TrimWhiteSpace(callback_list);
+
+    LogExcess(VB_PLUGIN, "Callback output: (%s)\n", callback_list.c_str());
+    waitpid(pid, NULL, 0);
 
     ScriptFPPPlugin* spl = new ScriptFPPPlugin(name, filename, callback_list);
     if (spl->hasCallback()) {
@@ -1206,12 +1176,7 @@ bool PluginManager::loadPlugin(const std::string& name, std::string& error) {
     // Plenty of plugins are web-UI only - no callbacks script, nothing for fppd
     // to run. That is a successful no-op, not a failure: reporting it as one
     // told the user to restart FPPD to enable something that needs neither.
-    std::string callbacks = FPP_DIR_PLUGIN("/" + name + "/callbacks");
-    bool haveCallbacks = FileExists(callbacks);
-    for (const char* ext : { ".sh", ".pl", ".php", ".py" }) {
-        haveCallbacks = haveCallbacks || FileExists(callbacks + ext);
-    }
-    if (!haveCallbacks) {
+    if (FindScript(FPP_DIR_PLUGIN("/" + name + "/callbacks")).empty()) {
         LogDebug(VB_PLUGIN, "Plugin %s has no callbacks; nothing for fppd to load\n", name.c_str());
         return true;
     }
@@ -1484,10 +1449,15 @@ void PluginManager::playlistInserted(const std::string& playlist, const int posi
     });
 }
 
+// Runs a plugin's callbacks script through scripts/eventScript.
+static pid_t SpawnEventScript(const std::vector<std::string>& args) {
+    SpawnOptions o;
+    UseEventScript(o, args);
+    return SpawnProcess(o);
+}
+
 // blocking
 void MediaCallback::run(const Json::Value& playlist, const MediaDetails& mediaDetails) {
-    // Built before the fork, and the child only execs: see PlaylistCallback::run().
-    std::string eventScript = FPP_DIR + "/scripts/eventScript";
     Json::Value root;
 
     root["type"] = playlist["currentEntry"]["type"];
@@ -1538,31 +1508,18 @@ void MediaCallback::run(const Json::Value& playlist, const MediaDetails& mediaDe
 
     std::string pluginData = SaveJsonToString(root);
     LogDebug(VB_PLUGIN, "Media plugin data: %s\n", pluginData.c_str());
-    int pid;
-
-    if ((pid = fork()) == -1) {
+    pid_t pid = SpawnEventScript({ mFilename, "--type", "media", "--data", pluginData });
+    if (pid == -1) {
         // Skip this callback, as LifecycleCallback does: exiting from here
         // took fppd down mid-show for one plugin's notification.
-        LogErr(VB_PLUGIN, "Failed to fork for %s's media callback: %s\n", mName.c_str(), FPPstrerror(errno));
+        LogErr(VB_PLUGIN, "Failed to start %s's media callback: %s\n", mName.c_str(), FPPstrerror(errno));
         return;
-    }
-
-    if (pid == 0) {
-        execl(eventScript.c_str(), "eventScript", mFilename.c_str(), "--type", "media", "--data", pluginData.c_str(), NULL);
-        _exit(EXIT_FAILURE);
     }
     LogExcess(VB_PLUGIN, "Media parent process, resuming work.\n");
     waitpid(pid, NULL, 0);
 }
 
 void PlaylistCallback::run(const Json::Value& playlist, const std::string& action, const std::string& section, int idx) {
-    // Everything the child needs is built here, before the fork, and the
-    // child only execs.  fppd is threaded and these run on any thread (an
-    // MQTT stop runs them on mosquitto's): a child that allocated or logged
-    // could block forever on a lock another thread held at the moment of the
-    // fork -- the logger's, an allocator's -- and this thread then waited for
-    // it in waitpid() for good, the main loop with it.
-    std::string eventScript = FPP_DIR + "/scripts/eventScript";
     Json::Value root = playlist;
     root["Action"] = action;
     root["Section"] = section;
@@ -1571,52 +1528,39 @@ void PlaylistCallback::run(const Json::Value& playlist, const std::string& actio
     LogDebug(VB_PLUGIN, "Calling %s callback for playlist: %s\n", mName.c_str(), mFilename.c_str());
     LogDebug(VB_PLUGIN, "Playlist plugin data: %s\n", pluginData.c_str());
 
-    int pid;
-    if ((pid = fork()) == -1) {
-        LogErr(VB_PLUGIN, "Failed to fork for %s's playlist callback: %s\n", mName.c_str(), FPPstrerror(errno));
+    pid_t pid = SpawnEventScript({ mFilename, "--type", "playlist", "--data", pluginData });
+    if (pid == -1) {
+        LogErr(VB_PLUGIN, "Failed to start %s's playlist callback: %s\n", mName.c_str(), FPPstrerror(errno));
         return;
-    }
-
-    if (pid == 0) {
-        execl(eventScript.c_str(), "eventScript", mFilename.c_str(), "--type", "playlist", "--data", pluginData.c_str(), NULL);
-        _exit(EXIT_FAILURE);
     }
     LogExcess(VB_PLUGIN, "Playlist parent process, resuming work.\n");
     waitpid(pid, NULL, 0);
 }
 void LifecycleCallback::run(const std::string& lifecycle) {
-    // Built before the fork, and the child only execs: see PlaylistCallback::run().
-    std::string eventScript = FPP_DIR + "/scripts/eventScript";
     LogDebug(VB_PLUGIN, "Calling %s callback for lifecycle %s: %s\n", mName.c_str(), lifecycle.c_str(), mFilename.c_str());
-    int pid;
-    if ((pid = fork()) == -1) {
-        LogErr(VB_PLUGIN, "Failed to fork for %s's %s callback\n", mName.c_str(), lifecycle.c_str());
+    pid_t pid = SpawnEventScript({ mFilename, "--type", "lifecycle", lifecycle });
+    if (pid == -1) {
+        LogErr(VB_PLUGIN, "Failed to start %s's %s callback\n", mName.c_str(), lifecycle.c_str());
         return;
     }
-
-    if (pid == 0) {
-        execl(eventScript.c_str(), "eventScript", mFilename.c_str(), "--type", "lifecycle", lifecycle.c_str(), NULL);
-        _exit(EXIT_FAILURE);
-    } else {
-        LogExcess(VB_PLUGIN, "Lifecycle parent process, resuming work.\n");
-        // A plugin load or unload at runtime runs this on the main loop, so
-        // a script that takes its time (starting or stopping a daemon) held
-        // output for as long as it ran.  Wait a bounded time, then let it
-        // finish on its own; it isn't killed, since whatever it is starting
-        // may be meant to outlive it.
-        constexpr int LIFECYCLE_WAIT_MS = 5000;
-        long long deadline = GetMonotonicTimeMS() + LIFECYCLE_WAIT_MS;
-        while (true) {
-            int r = waitpid(pid, NULL, WNOHANG);
-            if (r == pid || (r < 0 && errno != EINTR)) {
-                break;
-            }
-            if (GetMonotonicTimeMS() >= deadline) {
-                LogWarn(VB_PLUGIN, "Plugin %s: %s callback still running after %d seconds; continuing without it\n",
-                        mName.c_str(), lifecycle.c_str(), LIFECYCLE_WAIT_MS / 1000);
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    LogExcess(VB_PLUGIN, "Lifecycle parent process, resuming work.\n");
+    // A plugin load or unload at runtime runs this on the main loop, so
+    // a script that takes its time (starting or stopping a daemon) held
+    // output for as long as it ran.  Wait a bounded time, then let it
+    // finish on its own; it isn't killed, since whatever it is starting
+    // may be meant to outlive it.
+    constexpr int LIFECYCLE_WAIT_MS = 5000;
+    long long deadline = GetMonotonicTimeMS() + LIFECYCLE_WAIT_MS;
+    while (true) {
+        int r = waitpid(pid, NULL, WNOHANG);
+        if (r == pid || (r < 0 && errno != EINTR)) {
+            break;
         }
+        if (GetMonotonicTimeMS() >= deadline) {
+            LogWarn(VB_PLUGIN, "Plugin %s: %s callback still running after %d seconds; continuing without it\n",
+                    mName.c_str(), lifecycle.c_str(), LIFECYCLE_WAIT_MS / 1000);
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 }
