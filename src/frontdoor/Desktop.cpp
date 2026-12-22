@@ -536,6 +536,11 @@ bool setUpDesktop(const DesktopOptions& options, DesktopSetup& setup, std::strin
     // scripts/common knows to keep the refusing sudo first on the PATH.
     setenv("FPP_MEDIA_DIR", setup.media.c_str(), 1);
     setenv("FPP_DESKTOP", "1", 1);
+#ifdef PLATFORM_OSX
+    // php-fpm forks its workers and never execs them.  Looking up a host name
+    // in one uses Objective-C, whose check for that kills the worker.
+    setenv("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "YES", 1);
+#endif
     std::string path = setup.tree + "/scripts/desktop-bin";
 #ifdef PLATFORM_WINDOWS
     path += PATH_SEPARATOR + setup.tree + "/scripts/windows-bin";
