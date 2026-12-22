@@ -322,7 +322,9 @@ while IFS= read -r f; do
     for a in $ARCHS; do
         # otool fails when the file has no such architecture: reported below.
         m="$( (otool -arch "$a" -l "$f" 2> /dev/null || true) |
-            awk '/LC_BUILD_VERSION/ { b = 1 } b && /minos/ && m == "" { m = $2 } END { print m }')"
+            awk '/LC_BUILD_VERSION/ { b = 1 } /LC_VERSION_MIN_MACOSX/ { v = 1 }
+                b && $1 == "minos" && m == "" { m = $2 } v && $1 == "version" && m == "" { m = $2 }
+                END { print m }')"
         if [ -z "$m" ]; then
             echo "  $f: no $a" >&2
             BAD=1

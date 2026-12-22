@@ -6,6 +6,8 @@
     include 'common/htmlMeta.inc';
     require_once 'config.php';
     require_once "common.php";
+    require_once 'common/audioNormalize.inc.php';
+    $haveFfmpeg = AN_Available();
     include 'common/menuHead.inc';
 
     $tabDivs = array();
@@ -304,7 +306,7 @@
                                             id="btnPlayMusicInBrowser"
                                             class="disableButtons noDirButton singleMusicButton" type="button"
                                             value="Listen" />
-                                        <? if (file_exists("/usr/bin/ffmpeg") || file_exists("/usr/local/bin/ffmpeg") || file_exists("/opt/homebrew/bin/ffmpeg")) { ?>
+                                        <? if ($haveFfmpeg) { ?>
                                             <input onclick="ButtonHandler('Music', 'normalize');" id="btnNormalizeMusic"
                                                 class="disableButtons noDirButton singleMusicButton multiMusicButton"
                                                 type="button" value="Normalize" />
@@ -372,7 +374,7 @@
                                         <input onclick="ButtonHandler('Videos', 'videoInfo');"
                                             class="disableButtons noDirButton singleVideosButton" type="button"
                                             value="Video Info" />
-                                        <? if (file_exists("/usr/bin/ffmpeg") || file_exists("/usr/local/bin/ffmpeg") || file_exists("/opt/homebrew/bin/ffmpeg")) { ?>
+                                        <? if ($haveFfmpeg) { ?>
                                             <input onclick="ButtonHandler('Videos', 'normalize');" id="btnNormalizeVideos"
                                                 class="disableButtons noDirButton singleVideosButton multiVideosButton"
                                                 type="button" value="Normalize" />

@@ -59,10 +59,14 @@ def load_commands(path):
     return ident, deps, rpaths
 
 
-# Where an @rpath reference is found: the dependency prefix build-deps.sh
-# made, when the app is built from one (build-app.sh --deps), else Homebrew.
+# Where an @rpath reference is found: the dependencies the app is built from
+# (build-app.sh --deps: an fpp-dependencies bundle, whose GStreamer framework
+# holds the rest, or a build-deps.sh prefix), else Homebrew.
 if os.environ.get('FPP_MACOS_DEPS'):
     HOMEBREW_LIBS = [os.path.join(os.environ['FPP_MACOS_DEPS'], 'lib')]
+    _fw = os.path.join(os.environ['FPP_MACOS_DEPS'], 'GStreamer.framework', 'Versions', '1.0', 'lib')
+    if os.path.isdir(_fw):
+        HOMEBREW_LIBS.append(_fw)
 else:
     HOMEBREW_LIBS = ['/opt/homebrew/lib']
     if os.path.isdir('/opt/homebrew/opt'):
@@ -84,8 +88,21 @@ def resolve(dep, origin, rpaths):
                 return os.path.realpath(p)
         return None
     if dep.startswith('/'):
+        # One copy of each library: where the deps folder holds a library by
+        # this name, that one is used, also by libraries built against
+        # another copy (a GStreamer framework's libpng, for one built from
+        # MacPorts against MacPorts' libpng).
+        if 'FPP_MACOS_DEPS' in os.environ:
+            p = os.path.join(os.environ['FPP_MACOS_DEPS'], 'lib', os.path.basename(dep))
+            if os.path.exists(p):
+                return os.path.realpath(p)
         return os.path.realpath(dep) if os.path.exists(dep) else None
     return None  # a bare name: FPP's own (libfpp.dylib), found through the rpath
+
+
+def same_file(a, b):
+    with open(a, 'rb') as fa, open(b, 'rb') as fb:
+        return fa.read() == fb.read()
 
 
 def main():
@@ -126,6 +143,7 @@ def main():
     original_rpaths = {}
     todo = list(files)
     copied = {}  # name in Frameworks -> source
+    clashes = set()
     while todo:
         f = todo.pop()
         _, deps, rpaths = load_commands(f)
@@ -137,7 +155,12 @@ def main():
             if d.startswith(SYSTEM):
                 continue
             name = os.path.basename(d)
-            if name in own or name in copied:
+            if name in own:
+                continue
+            if name in copied:
+                real = resolve(d, src, rp)
+                if real is not None and real != copied[name] and not same_file(real, copied[name]):
+                    clashes.add(f'{name}: {copied[name]} and {real}')
                 continue
             real = resolve(d, src, rp)
             if real is None:
@@ -149,6 +172,10 @@ def main():
             origin[dest] = real
             files.append(dest)
             todo.append(dest)
+
+    # Two different files by one name: the app can hold only one of them.
+    if clashes:
+        raise SystemExit('two libraries by one name:\n' + '\n'.join(sorted(clashes)))
 
     # Rewrite every file.
     for f in files:

@@ -41,7 +41,7 @@ while [ $# -gt 0 ]; do
         --adhoc) ADHOC=1; shift ;;
         --no-notarize) NOTARIZE=0; shift ;;
         --deps) DEPS="$2"; shift 2 ;;
-        *) echo "usage: $0 [-o OUTDIR] [--sign IDENTITY | --adhoc] [--no-notarize] [--deps PREFIX]" >&2; exit 2 ;;
+        *) echo "usage: $0 [-o OUTDIR] [--sign IDENTITY | --adhoc] [--no-notarize] [--deps DEPS|-]" >&2; exit 2 ;;
     esac
 done
 
@@ -53,11 +53,33 @@ need() {
 }
 # Where the libraries and programs the app is made of come from: Homebrew
 # (an app for the build Mac's macOS and later, its architecture only), or
-# with --deps the prefix build-deps.sh made (for the macOS and architectures
-# recorded there), which FPP must have been built against (make-fpp.sh).
-if [ -n "$DEPS" ]; then
+# with --deps an unpacked fpp-dependencies bundle ("-": the one
+# SD/desktop-deps/VERSION names, downloaded if need be) or a prefix
+# build-deps.sh made, for the macOS and architectures recorded there.  FPP
+# must have been built against the same one (make-fpp.sh).
+[ "$DEPS" != - ] || DEPS="$("$HERE/../desktop-deps/fetch.sh" macos)"
+if [ -n "$DEPS" ] && [ -f "$DEPS/BUILD_INFO.txt" ] && [ -d "$DEPS/GStreamer.framework" ]; then
     DEPS="$(cd "$DEPS" && pwd)"
-    need "$DEPS/share/fpp/deps.env" "SD/macOS-App/build-deps.sh $DEPS"
+    MINOS="$(sed -n 's/^macos_target=//p' "$DEPS/BUILD_INFO.txt")"
+    ARCHS="$(sed -n 's/^archs=//p' "$DEPS/BUILD_INFO.txt")"
+    GST="$DEPS/GStreamer.framework/Versions/1.0"
+    PHP_FPM="$DEPS/bin/php-fpm"
+    PHP_CLI="$DEPS/bin/php"
+    PHP_EXT="$DEPS/lib/php/extensions"
+    GST_LIB="$GST/lib"
+    GST_SCANNER="$GST/libexec/gstreamer-1.0/gst-plugin-scanner"
+    GM_LIB="$(ls -d "$DEPS"/lib/GraphicsMagick* 2>/dev/null | head -1)"
+    GM_SHARE="$(ls -d "$DEPS"/share/GraphicsMagick* 2>/dev/null | head -1)"
+    TOOLS="$DEPS/bin/ffmpeg $DEPS/bin/ffprobe $DEPS/bin/gm"
+    JQ="$DEPS/bin/jq"
+    export FPP_MACOS_DEPS="$DEPS"
+    for a in $ARCHS; do
+        lipo "$TREE/src/fppd" -verify_arch "$a" 2>/dev/null ||
+            { echo "src/fppd has no $a: build FPP with SD/macOS-App/make-fpp.sh $DEPS" >&2; exit 1; }
+    done
+elif [ -n "$DEPS" ]; then
+    DEPS="$(cd "$DEPS" && pwd)"
+    need "$DEPS/share/fpp/deps.env" "an fpp-dependencies bundle or SD/macOS-App/build-deps.sh $DEPS"
     . "$DEPS/share/fpp/deps.env"
     MINOS="$FPP_DEPS_TARGET"
     ARCHS="$FPP_DEPS_ARCHS"
@@ -287,7 +309,9 @@ while IFS= read -r f; do
     for a in $ARCHS; do
         # otool fails when the file has no such architecture: reported below.
         m="$( (otool -arch "$a" -l "$f" 2> /dev/null || true) |
-            awk '/LC_BUILD_VERSION/ { b = 1 } b && /minos/ && m == "" { m = $2 } END { print m }')"
+            awk '/LC_BUILD_VERSION/ { b = 1 } /LC_VERSION_MIN_MACOSX/ { v = 1 }
+                b && $1 == "minos" && m == "" { m = $2 } v && $1 == "version" && m == "" { m = $2 }
+                END { print m }')"
         if [ -z "$m" ]; then
             echo "  ${f#"$APP"/}: no $a" >&2
             BAD=1

@@ -52,24 +52,35 @@ function AN_Key($dir, $name)
     return ($dir === 'Videos' ? AN_VIDEO_PREFIX : '') . $name;
 }
 
-function AN_Ffmpeg()
+// The ffmpeg to run, or null: the one on PATH first (FPP.app puts its own
+// folder first), then one at a fixed place, for a PATH without it (Homebrew's
+// folder is on no web server's PATH).  PATH is searched here rather than with
+// "command -v", which needs a POSIX shell (PHP runs cmd.exe on Windows).
+function AN_FindFfmpeg()
 {
+    $name = (PHP_OS_FAMILY === 'Windows') ? 'ffmpeg.exe' : 'ffmpeg';
+    foreach (explode(PATH_SEPARATOR, (string) getenv('PATH')) as $dir) {
+        if ($dir !== '' && is_executable($dir . DIRECTORY_SEPARATOR . $name)) {
+            return $dir . DIRECTORY_SEPARATOR . $name;
+        }
+    }
     foreach (array('/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/opt/homebrew/bin/ffmpeg') as $p) {
         if (is_executable($p)) {
             return $p;
         }
     }
-    return 'ffmpeg';
+    return null;
+}
+
+function AN_Ffmpeg()
+{
+    $p = AN_FindFfmpeg();
+    return $p === null ? 'ffmpeg' : $p;
 }
 
 function AN_Available()
 {
-    foreach (array('/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/opt/homebrew/bin/ffmpeg') as $p) {
-        if (file_exists($p)) {
-            return true;
-        }
-    }
-    return false;
+    return AN_FindFfmpeg() !== null;
 }
 
 // Run a command (argv array, no shell) at the lowest CPU priority.

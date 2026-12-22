@@ -15,6 +15,15 @@ endif
 
 CFLAGS += -DPLATFORM_OSX  -I$(HOMEBREW)/include -Wswitch
 LDFLAGS += -L.  -L$(HOMEBREW)/lib
+# An fpp-dependencies bundle: GStreamer and the libraries that come with it
+# (OpenSSL, curl, TagLib, zlib) are in its framework.  Its libraries are
+# named @rpath/<name>, so the programs get rpaths to run from the tree;
+# FPP.app replaces them with its own (SD/macOS-App/bundle_macho.py).
+ifneq ($(wildcard $(FPP_MACOS_DEPS)/GStreamer.framework),)
+FPP_DEPS_GST=$(FPP_MACOS_DEPS)/GStreamer.framework/Versions/1.0
+CFLAGS += -I$(FPP_DEPS_GST)/include
+LDFLAGS += -L$(FPP_DEPS_GST)/lib -Wl,-rpath,$(FPP_MACOS_DEPS)/lib -Wl,-rpath,$(FPP_DEPS_GST)/lib
+endif
 # Room in every binary to rewrite its library paths: FPP.app
 # (SD/macOS-App/build-app.sh) points them inside the app.
 LDFLAGS += -Wl,-headerpad_max_install_names

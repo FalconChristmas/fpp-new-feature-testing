@@ -8,10 +8,13 @@ OBJECTS_fsequtils = \
     fseq/FSEQFile.o
 
 ifeq '$(ARCH)' 'OSX'
+# zstd linked in, where there is a static one (Homebrew), so the program
+# runs without it; an fpp-dependencies bundle has only the shared library,
+# which FPP.app ships.
 LIBS_fsequtils = \
 	-lcurl \
 	-ljsoncpp \
-    -lz $(HOMEBREW)/lib/libzstd.a
+    -lz $(or $(wildcard $(HOMEBREW)/lib/libzstd.a),-lzstd)
 else
 LIBS_fsequtils = \
 	-lcurl \
