@@ -3806,6 +3806,11 @@ void MultiSync::SendMulticastPacket(void* outBuf, int len) {
                 if (setsockopt(a.second.multicastSocket, IPPROTO_IP, IP_BOUND_IF, &idx, sizeof(idx)) < 0) {
                     LogErr(VB_SYNC, "Error setting IP_MULTICAST Device for %s: %s\n", a.second.interfaceName.c_str(), FPPstrerror(errno));
                 }
+#elif defined(PLATFORM_WINDOWS)
+                DWORD idx = htonl(if_nametoindex(a.second.interfaceName.c_str())); // an index in network order, or an address
+                if (setsockopt(a.second.multicastSocket, IPPROTO_IP, IP_MULTICAST_IF, &idx, sizeof(idx)) < 0) {
+                    LogErr(VB_SYNC, "Error setting IP_MULTICAST Device for %s: %s\n", a.second.interfaceName.c_str(), FPPstrerror(errno));
+                }
 #else
                 if (setsockopt(a.second.multicastSocket, SOL_SOCKET, SO_BINDTODEVICE, a.second.interfaceName.c_str(), a.second.interfaceName.size()) < 0) {
                     LogErr(VB_SYNC, "Error setting IP_MULTICAST Device for %s: %s\n", a.second.interfaceName.c_str(), FPPstrerror(errno));
@@ -3874,7 +3879,7 @@ bool MultiSync::FillInInterfaces() {
                 (tmp->ifa_flags & IFF_UP) && 
                 (tmp->ifa_flags & IFF_RUNNING)) {
                 // skip the usb* interfaces as we won't support multisync on those
-#ifdef PLATFORM_OSX
+#ifndef __linux__
                 struct sockaddr_in* ba = (struct sockaddr_in*)(tmp->ifa_dstaddr);
 #else
                 struct sockaddr_in* ba = (struct sockaddr_in*)(tmp->ifa_ifu.ifu_broadaddr);
@@ -4544,7 +4549,10 @@ static bool SyncFilenameToMediaRelative(std::string& name, uint8_t fileType) {
     if (name.empty()) {
         return false;
     }
-    if (name[0] == '/') {
+#ifdef PLATFORM_WINDOWS
+    std::replace(name.begin(), name.end(), '\\', '/');
+#endif
+    if (IsAbsolutePath(name)) {
         static const char* const seqDirs[] = { "/sequences/", nullptr };
         static const char* const mediaDirs[] = { "/music/", "/videos/", nullptr };
         bool found = false;

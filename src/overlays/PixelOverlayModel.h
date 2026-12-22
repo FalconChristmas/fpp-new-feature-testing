@@ -295,7 +295,8 @@ protected:
         uint32_t height;
         uint32_t flags; // bit 0: dirty, bits 8-15: bytesPerPixel (0 means 3 for backward compat)
         uint8_t data[4];
-    } __attribute__((__packed__));
+    };
+    static_assert(sizeof(OverlayBufferData) == 16); // programs mapping the buffer rely on it
     OverlayBufferData* overlayBufferData;
 
     // How each buffer was allocated, so the destructor releases it the same

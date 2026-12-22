@@ -18,12 +18,6 @@
 #define _GNU_SOURCE
 #endif
 
-#if defined(__APPLE__)
-#include <copyfile.h>
-#else
-#include <sys/sendfile.h>
-#endif
-
 #include <arpa/inet.h>
 #include <curl/curl.h>
 #include <net/if.h>
@@ -37,7 +31,6 @@
 #include <cstdint>
 #include <ctime>
 #include <ctype.h>
-#include <cxxabi.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -49,7 +42,9 @@
 #include <map>
 #include <mutex>
 #include <netdb.h>
+#ifndef PLATFORM_WINDOWS
 #include <pwd.h>
+#endif
 #include <sstream>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1044,7 +1039,9 @@ void SetThreadName(const std::string& name) {
 }
 
 bool SetThreadRealtimePriority(int priority) {
-#ifndef PLATFORM_OSX
+#ifdef PLATFORM_WINDOWS
+    return SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) != 0;
+#elif defined(__linux__)
     // Kernel RT throttling (sched_rt_runtime_us, default 95%) still guarantees
     // normal-priority threads a CPU share even if an RT thread runs hot.
     // Returns false (typically EPERM in containers/non-root) so callers can

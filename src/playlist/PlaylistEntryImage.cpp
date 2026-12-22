@@ -122,7 +122,7 @@ int PlaylistEntryImage::Init(Json::Value& config) {
     }
 
     m_imagePath = config["imagePath"].asString();
-    if (startsWith(m_imagePath, "/")) {
+    if (IsAbsolutePath(m_imagePath)) {
         m_imageFullPath = m_imagePath;
     } else {
         m_imageFullPath = FPP_DIR_IMAGE("/" + m_imagePath);

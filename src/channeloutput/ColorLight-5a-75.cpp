@@ -160,11 +160,11 @@
 
 #include "fpp-json.h"
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
 #include <linux/if_packet.h>
 #include <linux/sockios.h>
 #include <netinet/ether.h>
-#else
+#elif defined(PLATFORM_OSX)
 #include <net/bpf.h>
 #endif
 
@@ -432,7 +432,7 @@ int ColorLight5a75Output::Init(Json::Value config) {
 
     m_rowSize = m_longestChain * m_panelWidth * 3;
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
 
     // Check if interface is up
     std::ifstream ifstate_src("/sys/class/net/" + m_ifName + "/operstate");
@@ -732,7 +732,7 @@ int ColorLight5a75Output::Init(Json::Value config) {
     }
     m_rowsWireUS = rowBits / (ifspeed > 0 ? ifspeed : 1000);
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     // Size the send buffer for two whole frames, so a frame normally queues
     // in one go and FrameFits() can let one frame wait behind another before
     // dropping.  The kernel charges each packet its skb overhead on top of
@@ -897,7 +897,7 @@ void ColorLight5a75Output::NoteDroppedFrame() {
 // If the previous frames have not drained by now, the network (or the USB
 // NIC behind it) cannot keep up, and queueing more only adds latency.
 bool ColorLight5a75Output::FrameFits() {
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     int queued = 0;
     if (m_sendBufferSize && ioctl(m_fd, SIOCOUTQ, &queued) == 0)
         return queued + m_frameCharge <= m_sendBufferSize;
@@ -1028,7 +1028,7 @@ int ColorLight5a75Output::SendData(unsigned char* channelData) {
         const long long limit = m_rowsSentTime + 20000;
         bool drainSeen = false;
         int queued = 0;
-#ifndef PLATFORM_OSX
+#ifdef __linux__
         while (now < limit && ioctl(m_fd, SIOCOUTQ, &queued) == 0 && queued > 0) {
             drainSeen = true;
             std::this_thread::sleep_for(std::chrono::microseconds(50));
@@ -1114,7 +1114,7 @@ void ColorLight5a75Output::GetReceiverInfo() {
     msgs[0].msg_hdr.msg_iov = &iovecs[0];
     msgs[0].msg_hdr.msg_iovlen = 1;
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     // Setup socket to receive response(s)
     if ((sockfd = OpenSocket(PF_PACKET, SOCK_RAW, htons(0x0805))) == -1) {
         LogErr(VB_CHANNELOUT, "Unable to open receive socket\n");

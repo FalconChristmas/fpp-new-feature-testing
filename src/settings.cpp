@@ -17,10 +17,13 @@
 #include <cstring>
 #include <ctype.h>
 #include <fcntl.h>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
+#ifndef PLATFORM_WINDOWS
 #include <pwd.h>
+#endif
 #include <shared_mutex>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,7 +61,10 @@ std::string getFPPDDir(const std::string& path) {
     if (FPP_BIN_DIR == "") {
         char exePath[2048];
         exePath[0] = 0;
-#ifdef PLATFORM_OSX
+#ifdef PLATFORM_WINDOWS
+        GetModuleFileNameA(nullptr, exePath, sizeof(exePath) - 1);
+        std::replace(exePath, exePath + strlen(exePath), '\\', '/');
+#elif defined(PLATFORM_OSX)
         uint32_t len = sizeof(exePath);
         _NSGetExecutablePath(exePath, &len);
 #else
@@ -82,8 +88,8 @@ std::string getFPPMediaDir(const std::string& path) {
         // The desktop app keeps FPP itself read-only in its bundle and names
         // each user's media directory in the environment instead.
         const char* fromEnv = getenv("FPP_MEDIA_DIR");
-        if (fromEnv && fromEnv[0] == '/') {
-            FPP_MEDIA_DIR = fromEnv;
+        if (fromEnv && std::filesystem::path(fromEnv).is_absolute()) {
+            FPP_MEDIA_DIR = std::filesystem::path(fromEnv).generic_string();
             return FPP_MEDIA_DIR + path;
         }
         std::string filename = getFPPDDir("/www/media_root.txt");
@@ -109,6 +115,9 @@ std::string getFPPMediaDir(const std::string& path) {
                 FPP_MEDIA_DIR = homedir;
                 FPP_MEDIA_DIR += "/Documents/fpp";
             }
+#elif defined(PLATFORM_WINDOWS)
+            const char* profile = getenv("USERPROFILE");
+            FPP_MEDIA_DIR = std::filesystem::path(profile ? profile : "C:/").generic_string() + "/Documents/fpp";
 #else
             FPP_MEDIA_DIR = "/home/fpp/media";
 #endif
@@ -308,6 +317,11 @@ void SettingsConfig::LoadSettingsInfo() {
         hn = hn.substr(0, idx);
     }
     settings["HostName"] = hn;
+#elif defined(PLATFORM_WINDOWS)
+    char hostname[256] = "";
+    DWORD hostnameLen = sizeof(hostname);
+    GetComputerNameExA(ComputerNameDnsHostname, hostname, &hostnameLen);
+    settings["HostName"] = hostname;
 #endif
 }
 void SettingsConfig::setSetting(const std::string& key, const std::string& value, bool persist) {
@@ -701,7 +715,9 @@ std::string getLocalWebURL(const std::string& path) {
 }
 
 bool isPipeWireBackend() {
-#ifdef PLATFORM_OSX
+#if defined(PLATFORM_WINDOWS)
+    return false;
+#elif defined(PLATFORM_OSX)
     // There is no PipeWire on macOS, whatever MediaBackend says (its default is
     // a PipeWire mode). Media plays through GStreamer's non-PipeWire path there -
     // autoaudiosink, i.e. osxaudiosink - so every PipeWire-only feature has to

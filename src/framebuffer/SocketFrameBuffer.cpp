@@ -139,6 +139,7 @@ int SocketFrameBuffer::InitializeFrameBuffer(void) {
     return 1;
 }
 void SocketFrameBuffer::sendFramebufferConfig() {
+#ifndef PLATFORM_WINDOWS // a socket there cannot carry the shared memory's descriptor
     // CMD 1 : send the w/h/pages so the framebuffer can setup
     uint16_t data[4] = { 1, (uint16_t)m_width, (uint16_t)m_height, (uint16_t)m_pages };
 
@@ -164,6 +165,7 @@ void SocketFrameBuffer::sendFramebufferConfig() {
     msg.msg_name = &dev_address;
     msg.msg_namelen = sizeof(dev_address);
     sendmsg(m_fbFd, &msg, 0);
+#endif
 }
 
 void SocketFrameBuffer::sendFramebufferFrame() {

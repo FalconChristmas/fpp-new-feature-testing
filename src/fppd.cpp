@@ -18,6 +18,8 @@
 #include <sys/event.h>
 #define USE_KQUEUE
 #include "MacOSApp.h"
+#elif defined(PLATFORM_WINDOWS)
+#include "win32/WinCrash.h"
 #else
 #include <sys/epoll.h>
 #include <sys/prctl.h>
@@ -29,7 +31,9 @@
 #include <Magick++/Image.h>
 #include <curl/curl.h>
 #include <magick/magick.h>
+#ifndef PLATFORM_WINDOWS
 #include <sys/resource.h>
+#endif
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <atomic>
@@ -37,7 +41,9 @@
 #include <cstdlib>
 #include <ctime>
 #include <errno.h>
+#ifndef PLATFORM_WINDOWS
 #include <execinfo.h>
+#endif
 #include <fcntl.h>
 #include <algorithm>
 #include <filesystem>
@@ -141,7 +147,7 @@ void MainLoop(void);
 void PublishStatsBackground(std::string reason);
 void PublishStatsForce(std::string reason);
 
-static int IsDebuggerPresent() {
+static int DebuggerAttached() {
     char buf[1024];
     int debugger_present = 0;
 
@@ -178,7 +184,7 @@ static bool dumpstack_gdb(const char** reason = nullptr) {
         reason = &ignored;
     }
     *reason = "unknown";
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     char pid_buf[30];
     snprintf(pid_buf, sizeof(pid_buf), "%d", getpid());
     char thread_buf[30];
@@ -193,7 +199,7 @@ static bool dumpstack_gdb(const char** reason = nullptr) {
 
     constexpr static int kTimeoutSec = 30;
 
-    if (IsDebuggerPresent()) {
+    if (DebuggerAttached()) {
         *reason = "a debugger is already attached";
         return false;
     }
@@ -628,7 +634,7 @@ static void safeWriteStackCodeAddresses(int fd, void* ctx) {
     int hits = 0;
     for (size_t off = 0; off + sizeof(uintptr_t) <= (size_t)got && hits < 128; off += sizeof(uintptr_t)) {
         uintptr_t v;
-        __builtin_memcpy(&v, crashStackBuf + off, sizeof(v));
+        memcpy(&v, crashStackBuf + off, sizeof(v));
         for (int i = 0; i < nr; i++) {
             const CrashExecRange& r = crashExecRanges[i];
             if (v < r.start || v >= r.end) {
@@ -656,7 +662,7 @@ static void safeWriteStackCodeAddresses(int fd, void* ctx) {
 #endif
 }
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
 // Appends s at p and returns the new end.  No terminator.
 static char* safeAppend(char* p, const char* s) {
     while (*s) {
@@ -803,7 +809,7 @@ static void safeWriteThermal(int) {}
 // raw frame addresses below are meaningless off-box: the report side needs
 // (address - module base) to run addr2line against a stashed build.
 static void safeWriteModuleMap(int fd) {
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     safeWrite(fd, "\n=== module map (/proc/self/maps) ===\n");
     int mfd = open("/proc/self/maps", O_RDONLY);
     if (mfd < 0) {
@@ -845,6 +851,8 @@ static void CrashReportName(char* zfName, size_t zfLen, const char* suffix) {
     char sysType[] = "Pi";
 #elif defined(PLATFORM_OSX)
     char sysType[] = "MacOS";
+#elif defined(PLATFORM_WINDOWS)
+    char sysType[] = "Windows";
 #elif defined(PLATFORM_DOCKER)
     char sysType[] = "Docker";
 #elif defined(PLATFORM_DEBIAN)
@@ -866,6 +874,7 @@ static void CrashReportName(char* zfName, size_t zfLen, const char* suffix) {
     snprintf(zfName, zfLen, "crashes/fpp-%s-%s-%s-%s%s.zip", sysType, getFPPVersion(), safeUUID, tbuffer, suffix);
 }
 
+#ifndef PLATFORM_WINDOWS // win32/WinCrash.cpp
 static void handleCrash(int s, siginfo_t* si, void* ctx) {
     static volatile bool inCrashHandler = false;
     if (inCrashHandler) {
@@ -937,7 +946,7 @@ static void handleCrash(int s, siginfo_t* si, void* ctx) {
     // basis to collect, and a crash on first boot is exactly the one nobody can
     // reproduce later.
     int crashLog = getSettingInt("ShareCrashData", 1);
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     LogErr(VB_ALL, "Crash handler called in thread %u:  signal=%d (SIG%s: %s) addr=%p si_code=%d\n",
            gettid(), s, safe(sigabbrev_np(s)), safe(sigdescr_np(s)),
            si ? si->si_addr : nullptr, si ? si->si_code : -1);
@@ -1143,7 +1152,7 @@ static void handleCrash(int s, siginfo_t* si, void* ctx) {
         // instead of the entire process.  This allows fppd to survive
         // DRM/KMS buffer crashes in video consumer threads while keeping
         // audio and other functionality running.
-#ifndef PLATFORM_OSX
+#ifdef __linux__
         if (s == SIGBUS && gettid() != getpid()) {
             LogErr(VB_ALL, "SIGBUS in non-main thread %u — terminating thread only\n", gettid());
 #else
@@ -1183,6 +1192,7 @@ static void handleCrash(int s, siginfo_t* si, void* ctx) {
         _exit(-1);
     }
 }
+#endif
 
 // A report the user asked for (POST /api/crashes/report), not a crash: level 3,
 // named -manual.  Built in media/tmp/manual-crash, as zip's temp file in
@@ -1274,7 +1284,7 @@ static std::string ManualCrashReportCallback(std::string& error) {
     for (std::filesystem::directory_iterator it(cdir, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code fec;
         auto t = it->last_write_time(fec);
-        if (!fec && IsManualCrashReport(it->path().c_str()) && it->path() != path) {
+        if (!fec && IsManualCrashReport(it->path().string().c_str()) && it->path() != path) {
             manual.emplace_back(t, it->path().string());
         }
     }
@@ -1287,6 +1297,13 @@ static std::string ManualCrashReportCallback(std::string& error) {
 }
 
 bool setupExceptionHandlers() {
+#ifdef PLATFORM_WINDOWS
+    InstallWindowsCrashHandler(getFPPMediaDir("/crashes"), []() {
+        runMainFPPDLoop = 0;
+        WarningHolder::WriteCrashedWarningsFile(1, "FPPD has crashed.  Check crash reports.");
+    });
+    return true;
+#else
     // old sig handlers
     static bool s_savedHandlers = false;
     static struct sigaction s_handlerFPE,
@@ -1338,6 +1355,7 @@ bool setupExceptionHandlers() {
         s_savedHandlers = false;
     }
     return ok;
+#endif
 }
 
 static void initCapeFromFile(const std::string& f) {
@@ -1626,6 +1644,9 @@ int main(int argc, char* argv[]) {
     // Force line-buffered stdout so logs via systemd/journald appear promptly
     setvbuf(stdout, NULL, _IOLBF, 0);
 
+#ifdef PLATFORM_WINDOWS
+    fpp_precise_timers();
+#endif
     setupExceptionHandlers();
     FPPLogger::INSTANCE.Init();
 
@@ -2013,11 +2034,13 @@ int main(int argc, char* argv[]) {
         // arriving after it is not lost either: the mask and the pending
         // signal survive execlp(), and the new image unblocks them once its
         // handler is installed (APIServer::Init).
+#ifndef PLATFORM_WINDOWS
         sigset_t stopSigs;
         sigemptyset(&stopSigs);
         sigaddset(&stopSigs, SIGINT);
         sigaddset(&stopSigs, SIGTERM);
         pthread_sigmask(SIG_BLOCK, &stopSigs, nullptr);
+#endif
         if (fppdStopSignalled) {
             restartFPPD = false;
         }
@@ -2025,6 +2048,22 @@ int main(int argc, char* argv[]) {
     if (restartFPPD) {
         remove(FPP_DIR_MEDIA("/fpp-info.json").c_str());
 
+#ifdef PLATFORM_WINDOWS
+        std::vector<std::string> args = { "fppd", "-f", "--log-level", logLevelString, "-r" };
+        if (!resumePlaylist.empty()) {
+            args.insert(args.end(), { "-p", resumePlaylist, "-P", resumePosition });
+            if (resumeUnscheduled) {
+                args.insert(args.end(), { "--resume-unscheduled", resumeRepeat });
+            }
+        }
+        std::vector<char*> argv;
+        for (auto& a : args) {
+            argv.push_back(a.data());
+        }
+        argv.push_back(nullptr);
+        fpp_exec_self(argv.data());
+        LogErr(VB_GENERAL, "Restart: could not start fppd again: %s\n", FPPstrerror(errno));
+#else
         std::string fppdDir = getFPPDDir("/src/fppd");
         const char* dmode = getSettingInt("daemonize") ? "-d" : "-f";
         if (!resumePlaylist.empty()) {
@@ -2039,6 +2078,7 @@ int main(int argc, char* argv[]) {
         } else {
             execlp(fppdDir.c_str(), fppdDir.c_str(), dmode, "--log-level", logLevelString.c_str(), "-r", NULL);
         }
+#endif
     }
 
     // Every subsystem was torn down explicitly above, so the C++ global/static
@@ -2194,7 +2234,7 @@ static void ApplyStallResumeState() {
     }
 }
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
 // Read a small /proc file into a stack buffer.  Everything in this dump is
 // deliberately heap-free: the whole point of running it is that some thread is
 // stuck, and if what it is stuck on is the malloc arena lock then anything that
@@ -2344,12 +2384,19 @@ static void WatchdogExit(const char* why, long long stalledMS) {
     // Everything below can block if the stalled thread happens to hold a
     // libc/log lock, so make sure the process dies either way first (both
     // calls are async-signal-safe; the crash handler uses the same trick).
+#ifdef PLATFORM_WINDOWS
+    std::thread([]() {
+        std::this_thread::sleep_for(std::chrono::seconds(20));
+        TerminateProcess(GetCurrentProcess(), 1);
+    }).detach();
+#else
     struct sigaction almAct;
     memset(&almAct, 0, sizeof(almAct));
     almAct.sa_handler = SIG_DFL;
     sigemptyset(&almAct.sa_mask);
     sigaction(SIGALRM, &almAct, nullptr);
     alarm(20);
+#endif
 
     LogErr(VB_GENERAL, "Main loop watchdog: %s for %lld seconds in '%s' — exiting so a clean fppd is started\n",
            why, stalledMS / 1000, GetMainLoopPhase());
@@ -2919,6 +2966,9 @@ static void LeaveForkedProcess(int code) {
 }
 
 void CreateDaemon(void) {
+#ifdef PLATFORM_WINDOWS
+    LogWarn(VB_GENERAL, "fppd does not run as a daemon on Windows; staying in the foreground\n");
+#else
     /* Fork and terminate parent so we can run in the background */
     /* Fork off the parent process */
     pid = fork();
@@ -2965,6 +3015,7 @@ void CreateDaemon(void) {
             close(devNull);
         }
     }
+#endif
 }
 
 void PublishStatsForce(std::string reason) {

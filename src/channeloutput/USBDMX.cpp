@@ -15,7 +15,6 @@
 #include "fpp-json.h"
 
 #include <fcntl.h>
-#include <termios.h>
 #include <unistd.h>
 
 #include "../common_mini.h" // FPPstrerror() -- needed directly for NOPCH builds

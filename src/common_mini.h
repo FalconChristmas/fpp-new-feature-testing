@@ -61,6 +61,8 @@ bool GetUserIds(const std::string& username, uid_t* uid, gid_t* gid, std::string
 
 int DirectoryExists(const char* Directory);
 int DirectoryExists(const std::string& Directory);
+// "/x", and on Windows also "\\x" and anything naming a drive ("C:/x", "C:x").
+bool IsAbsolutePath(const std::string& path);
 int FileExists(const char* File);
 int FileExists(const std::string& File);
 uint64_t FileTimestamp(const std::string& File);

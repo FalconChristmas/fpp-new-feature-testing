@@ -84,8 +84,8 @@ public:
         lastFrame = now;
         frameTime = std::clamp(ft, (long long)LOR_MIN_FRAME_TIME, (long long)LOR_MAX_FRAME_TIME);
         long long budget = (long long)speed / 10 * frameTime / 1000000;
-        int queued = 0;
-        if (ioctl(getFD(), TIOCOUTQ, &queued) == 0 && queued > 0) {
+        int queued = SerialQueuedBytes(getFD());
+        if (queued > 0) {
             budget -= queued;
         }
         return (int)std::clamp(budget, 0LL, (long long)LOR_MAX_BATCH_SIZE);

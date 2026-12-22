@@ -20,6 +20,7 @@
 // textually: log.h usually arrives through the PCH, and a weak definition that
 // nothing in the translation unit references is not emitted from there.
 #include "log.h"
+#include "PluginABISymbol.h"
 
 #include "fpphttp_types.h"
 
@@ -101,11 +102,11 @@
 // sizeof.
 #ifdef __cplusplus
 extern "C" {
-__attribute__((weak, visibility("default"))) int fpp_plugin_api_version() { return FPP_PLUGIN_API_VERSION; }
-__attribute__((weak, visibility("default"))) unsigned int fpp_logger_instance_abi_size() {
+FPP_ABI_SYMBOL int fpp_plugin_api_version() { return FPP_PLUGIN_API_VERSION; }
+FPP_ABI_SYMBOL unsigned int fpp_logger_instance_abi_size() {
     return (unsigned int)sizeof(FPPLoggerInstance);
 }
-__attribute__((weak, visibility("default"))) unsigned int fpp_logger_abi_span() {
+FPP_ABI_SYMBOL unsigned int fpp_logger_abi_span() {
     return (unsigned int)((const char*)&FPPLogger::INSTANCE.HTTP - (const char*)&FPPLogger::INSTANCE.General);
 }
 }

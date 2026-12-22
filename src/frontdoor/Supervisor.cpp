@@ -89,7 +89,9 @@ std::string realPath(const std::string& path) {
 
 // The program a process runs, or "" if it is gone or can't be seen.
 std::string programOf(pid_t pid) {
-#if defined(__APPLE__)
+#if defined(PLATFORM_WINDOWS)
+    return fpp_program_of(pid);
+#elif defined(__APPLE__)
     char buf[PROC_PIDPATHINFO_MAXSIZE];
     int n = proc_pidpath(pid, buf, sizeof(buf));
     return n > 0 ? std::string(buf, n) : std::string();
@@ -157,7 +159,7 @@ pid_t spawn(bool safe) {
     // directory, and started from anywhere else dyld aborts it.  systemd runs
     // it from /, and on Linux the rpath finds libfpp.so either way.
     std::string dir = realPath(state.config.program);
-    size_t slash = dir.rfind('/');
+    size_t slash = dir.find_last_of("/\\");
     dir = slash == std::string::npos ? std::string() : dir.substr(0, slash ? slash : 1);
     return spawnChild(args, dir);
 }
@@ -173,6 +175,16 @@ pid_t spawnChild(const std::vector<std::string>& args, const std::string& dir) {
         argv.push_back(const_cast<char*>(a.c_str()));
     }
     argv.push_back(nullptr);
+#if defined(PLATFORM_WINDOWS)
+    const int ours[3] = { 0, 1, 2 };
+    pid_t pid = args.empty() ? -1 : fpp_spawn(argv[0], argv.data(), nullptr, dir.empty() ? nullptr : dir.c_str(), ours);
+    if (pid > 0) {
+        // As PR_SET_PDEATHSIG below, and it takes what the child started too.
+        fpp_end_with_us(pid);
+        record(pid, program);
+    }
+    return pid;
+#else
     long maxFd = sysconf(_SC_OPEN_MAX);
     if (maxFd < 0 || maxFd > 65536) {
         maxFd = 65536;
@@ -213,6 +225,7 @@ pid_t spawnChild(const std::vector<std::string>& args, const std::string& dir) {
         record(pid, program);
     }
     return pid;
+#endif
 }
 
 int runAndWait(const std::vector<std::string>& args, int timeoutSeconds) {

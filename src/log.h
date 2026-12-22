@@ -128,11 +128,11 @@ private:
 //extern int logMask;
 //extern char logMaskStr[1024];
 
-#define LogErr(facility, format, args...) _LogWrite(__FILE__, __LINE__, LOG_ERR, facility, format, ##args)
-#define LogInfo(facility, format, args...) _LogWrite(__FILE__, __LINE__, LOG_INFO, facility, format, ##args)
-#define LogWarn(facility, format, args...) _LogWrite(__FILE__, __LINE__, LOG_WARN, facility, format, ##args)
-#define LogDebug(facility, format, args...) _LogWrite(__FILE__, __LINE__, LOG_DEBUG, facility, format, ##args)
-#define LogExcess(facility, format, args...) _LogWrite(__FILE__, __LINE__, LOG_EXCESSIVE, facility, format, ##args)
+#define LogErr(facility, format, ...) _LogWrite(__FILE__, __LINE__, LOG_ERR, facility, format, ##__VA_ARGS__)
+#define LogInfo(facility, format, ...) _LogWrite(__FILE__, __LINE__, LOG_INFO, facility, format, ##__VA_ARGS__)
+#define LogWarn(facility, format, ...) _LogWrite(__FILE__, __LINE__, LOG_WARN, facility, format, ##__VA_ARGS__)
+#define LogDebug(facility, format, ...) _LogWrite(__FILE__, __LINE__, LOG_DEBUG, facility, format, ##__VA_ARGS__)
+#define LogExcess(facility, format, ...) _LogWrite(__FILE__, __LINE__, LOG_EXCESSIVE, facility, format, ##__VA_ARGS__)
 
 void _LogWrite(const char* file, int line, int level, FPPLoggerInstance& facility, const char* format, ...);
 void _LogWrite(const char* file, int line, int level, FPPLoggerInstance& facility, const std::string &str, ...);

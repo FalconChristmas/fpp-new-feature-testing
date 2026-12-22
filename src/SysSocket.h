@@ -10,7 +10,10 @@
 // bound MultiSync's 32320 again beside it (SO_REUSEPORT), and the kernel
 // handed part of the incoming packets to the orphan.
 inline int OpenSocket(int domain, int type, int protocol) {
-#ifdef SOCK_CLOEXEC
+#ifdef PLATFORM_WINDOWS
+    // A descriptor in the form the rest of FPP uses; see win32/include/fpp_posix.h
+    return fpp_socket(domain, type | SOCK_CLOEXEC, protocol);
+#elif defined(SOCK_CLOEXEC)
     return ::socket(domain, type | SOCK_CLOEXEC, protocol);
 #else
     int s = ::socket(domain, type, protocol);
@@ -22,7 +25,9 @@ inline int OpenSocket(int domain, int type, int protocol) {
 }
 
 inline int AcceptSocket(int s, struct sockaddr* addr, socklen_t* len) {
-#ifdef SOCK_CLOEXEC
+#ifdef PLATFORM_WINDOWS
+    return fpp_accept(s, addr, len);
+#elif defined(SOCK_CLOEXEC)
     return ::accept4(s, addr, len, SOCK_CLOEXEC);
 #else
     int c = ::accept(s, addr, len);

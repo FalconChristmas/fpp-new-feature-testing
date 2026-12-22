@@ -111,7 +111,7 @@ void MediaDetails::ParseMedia(const char* mediaFilename) {
 
     LogDebug(VB_MEDIAOUT, "ParseMedia(%s)\n", mediaFilename);
 
-    if ((mediaFilename[0] == '/') && FileExists(mediaFilename)) {
+    if (IsAbsolutePath(mediaFilename) && FileExists(mediaFilename)) {
         if (strlen(mediaFilename) >= sizeof(fullMediaPath)) {
             LogErr(VB_MEDIAOUT, "Unable to parse media details for %s, path name too long\n",
                    mediaFilename);

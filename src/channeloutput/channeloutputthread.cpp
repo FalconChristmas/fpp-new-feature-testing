@@ -569,7 +569,7 @@ void RunChannelOutputThread(void) {
             // The frame just read goes out at the next wake.
             PublishNextSend((long)channelOutputFrame.load(relaxed), nextFrameTime);
         }
-        long dt = (nextFrameTime - GetMonotonicTimeMicros()) * 1000;
+        long long dt = (nextFrameTime - GetMonotonicTimeMicros()) * 1000;
         if (RunThread.load(relaxed) && dt > 0) {
             // With no sequence running the wait is the bridging interval
             // (50 ms by default).  A sequence starting meanwhile ends it: its

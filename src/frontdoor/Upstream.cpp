@@ -11,6 +11,7 @@
  */
 
 #include "Upstream.h"
+#include "../SysSocket.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -52,7 +53,8 @@ void logError(const std::string& message) {
     struct timeval tv;
     gettimeofday(&tv, nullptr);
     struct tm tm;
-    localtime_r(&tv.tv_sec, &tm);
+    time_t now = tv.tv_sec;
+    localtime_r(&now, &tm);
     char when[64];
     strftime(when, sizeof(when), "%a %b %d %H:%M:%S", &tm);
     char year[8];
@@ -104,7 +106,7 @@ int connectTo(const Endpoint& ep, int timeoutMs) {
     int fd = -1;
     int rc;
     if (ep.unixSocket) {
-        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        fd = OpenSocket(AF_UNIX, SOCK_STREAM, 0);
         if (fd < 0) {
             return -1;
         }
@@ -123,7 +125,7 @@ int connectTo(const Endpoint& ep, int timeoutMs) {
             errno = EHOSTUNREACH;
             return -1;
         }
-        fd = socket(res->ai_family, SOCK_STREAM, 0);
+        fd = OpenSocket(res->ai_family, SOCK_STREAM, 0);
         if (fd < 0) {
             freeaddrinfo(res);
             return -1;
@@ -625,6 +627,11 @@ void relayCgi(const std::string& program, const Timeouts& t, const HeaderList& e
         relay.fail(500, "Internal Server Error: cannot run the script");
         return;
     }
+#ifdef PLATFORM_WINDOWS
+    (void)maxFd;
+    const int childFds[3] = { in[0], out[1], err[1] };
+    pid_t pid = fpp_spawn(prog.c_str(), argv, envp.data(), dir.c_str(), childFds);
+#else
     pid_t pid = fork();
     if (pid == 0) {
         dup2(in[0], 0);
@@ -639,6 +646,7 @@ void relayCgi(const std::string& program, const Timeouts& t, const HeaderList& e
         execve(prog.c_str(), argv, envp.data());
         _exit(127);
     }
+#endif
     close(in[0]);
     close(out[1]);
     close(err[1]);

@@ -357,7 +357,7 @@ void TwinklyOutputData::verifyToken() {
 }
 
 // URL Helpers
-size_t urlWriteData(void* buffer, size_t size, size_t nmemb, void* userp) {
+static size_t urlWriteData(void* buffer, size_t size, size_t nmemb, void* userp) {
     std::string* str = (std::string*)userp;
 
     str->append(static_cast<const char*>(buffer), size * nmemb);

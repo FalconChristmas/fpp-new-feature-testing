@@ -24,6 +24,7 @@
 #include "../util/ExpressionProcessor.h"
 #include "../util/GPIOUtils.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <ctime>

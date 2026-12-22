@@ -133,7 +133,7 @@ static int resolveAudioOutputCardNum() {
     return 0; // selected card not present -> default to card 0
 }
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
 // Warning ID for "configured audio output card is missing". Kept distinct so
 // the warning can be added/removed idempotently as the card comes and goes.
 static constexpr int AUDIO_CARD_MISSING_WARNING_ID = 58;
@@ -220,7 +220,7 @@ MediaOutputStatus mediaOutputStatus;
  *
  */
 void InitMediaOutput(void) {
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     int vol = getSettingInt("volume", -1);
     if (vol < 0) {
         vol = 70;
@@ -273,7 +273,7 @@ void PrewarmMediaOutput(int holdMs) {
 static std::atomic<int> volume{ 70 };
 static std::atomic<uint64_t> s_volumeRequested{ 0 };
 static std::atomic<uint64_t> s_volumeApplied{ 0 };
-#ifndef PLATFORM_OSX
+#ifdef __linux__
 static int lastPipeWireVolume = -1;  // Last volume applied (volume worker only); -1 until the first, which always unmutes
 int getVolume() {
     return volume;
@@ -476,7 +476,11 @@ int getVolume() {
     if (s_volumeApplied.load() != s_volumeRequested.load()) {
         return volume;
     }
+#ifdef PLATFORM_WINDOWS
+    return WindowsGetVolume();
+#else
     return MacOSGetVolume();
+#endif
 }
 #endif
 
@@ -499,7 +503,7 @@ static void applyVolume(int vol) {
 
     bool usePipeWireBackend = (mediaBackend == "pipewire" || mediaBackend == "pipewire-simple");
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     float fvol = vol;
 
     // === Hardware mixer ===
@@ -648,6 +652,8 @@ static void applyVolume(int vol) {
         OpusRTPManager::INSTANCE.SetMasterVolume(vol);
 #endif
     }
+#elif defined(PLATFORM_WINDOWS)
+    WindowsSetVolume(vol);
 #else
     MacOSSetVolume(vol);
 #endif
@@ -843,7 +849,9 @@ std::string ResolveVideoOutput(const std::string& requested) {
         vOut = getSetting("VideoOutput");
     }
     if (vOut.empty()) {
-#ifdef PLATFORM_OSX
+#ifdef PLATFORM_WINDOWS
+        vOut = "--Disabled--"; // until there is a video window
+#elif defined(PLATFORM_OSX)
         // No connectors on a Mac; the display is the video window, which exists
         // only in a GUI session (see MacOSApp.h).
         vOut = MacOSAppActive() ? "--HDMI--" : "--Disabled--";

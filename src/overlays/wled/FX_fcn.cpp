@@ -862,7 +862,8 @@ void IRAM_ATTR_YN Segment::setPixelColor(int i, uint32_t col) const
           setPinwheelParameters(i, vW, vH, startX, startY, cosVal, sinVal);
   
           unsigned maxLineLength = max(vW, vH) + 2; // pixels drawn is always smaller than dx or dy, +1 pair for rounding errors
-          uint16_t lineCoords[2][maxLineLength];    // uint16_t to save ram
+          FPP_STACK_ARRAY(uint16_t, lineCoordsData, 2 * maxLineLength); // uint16_t to save ram
+          uint16_t* lineCoords[2] = { lineCoordsData, lineCoordsData + maxLineLength };
           int lineLength[2] = {0};
   
           static int prevRays[2] = {INT_MAX, INT_MAX}; // previous two ray numbers

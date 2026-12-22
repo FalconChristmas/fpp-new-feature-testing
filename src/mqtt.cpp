@@ -100,10 +100,12 @@ static std::future<void> mqttLoopStopped;
 // inherited it. Mark it once it is open: here, on each connect, since a
 // reconnect opens a new one, and straight after the first connect starts.
 static void MarkBrokerSocketCloseOnExec(struct mosquitto* mosq) {
+#ifndef PLATFORM_WINDOWS // children inherit no sockets there
     int fd = mosquitto_socket(mosq);
     if (fd >= 0) {
         fcntl(fd, F_SETFD, FD_CLOEXEC);
     }
+#endif
 }
 
 void mosq_connect_callback(struct mosquitto* mosq, void* userdata, int rc) {

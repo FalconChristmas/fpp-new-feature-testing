@@ -148,7 +148,7 @@ void WarningHolder::WarningsThreadMain() {
             std::shared_lock<std::shared_mutex> lock(warningsLock);
             wake = wakeUpTime;
         }
-        sema.try_acquire_until(wake);
+        (void)sema.try_acquire_until(wake);
         if (!runNotifyThread) {
             break;
         }

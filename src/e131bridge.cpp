@@ -61,7 +61,7 @@
 #include "e131bridge.h"
 #include "SysSocket.h"
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
 #include <linux/filter.h>
 #endif
 
@@ -435,6 +435,8 @@ int CreateArtNetSocket(uint32_t sourceAddr, bool allowPortChange) {
     enable = 1;
 #ifdef PLATFORM_OSX
     setsockopt(artnetSockT, IPPROTO_UDP, UDP_NOCKSUM, (void*)&enable, sizeof enable);
+#elif defined(PLATFORM_WINDOWS)
+    setsockopt(artnetSockT, IPPROTO_UDP, UDP_NOCHECKSUM, &enable, sizeof enable);
 #else
     setsockopt(artnetSockT, SOL_SOCKET, SO_NO_CHECK, (void*)&enable, sizeof enable);
 #endif
@@ -451,7 +453,7 @@ int CreateArtNetSocket(uint32_t sourceAddr, bool allowPortChange) {
     addr.sin_addr.s_addr = sourceAddr == 0 ? htonl(INADDR_ANY) : (in_addr_t)sourceAddr;
     addr.sin_port = htons(0x1936); // artnet port
     std::string warning;
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     // Lets the per-controller Art-Net send sockets (CreateArtNetSendSocket)
     // share this address and port.  Only sockets of this process's user can
     // join, and each of them has to ask for it too.
@@ -478,7 +480,7 @@ int CreateArtNetSocket(uint32_t sourceAddr, bool allowPortChange) {
         warning = "ArtNet input is off and ArtNet output is sent from another port: could not open UDP port 6454 (" + why +
                   "). Restart FPPD once the port is free.";
     }
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     // Every unicast packet for the port comes here, never to a send socket
     // sharing it: a reuseport group hands each packet to the member its
     // program picks, and this one picks member 0, which is this socket - the
@@ -510,7 +512,7 @@ bool ArtNetSocketOpen() {
 // send sockets depend on (Linux 4.5 and later), tried once on a throwaway
 // socket so the answer doesn't depend on whether the ArtNet socket is open yet.
 bool ArtNetSendSocketsSupported() {
-#ifdef PLATFORM_OSX
+#ifndef __linux__
     return false;
 #else
     static const bool supported = []() {
@@ -536,7 +538,7 @@ bool ArtNetSendSocketsSupported() {
 }
 
 int CreateArtNetSendSocket() {
-#ifdef PLATFORM_OSX
+#ifndef __linux__
     return -1;
 #else
     if (CreateArtNetSocket() < 0) {
@@ -1352,11 +1354,11 @@ bool Bridge_HandleArtNetPoll(uint8_t* bridgeBuffer, long long packetTime) {
                 if (strncmp("usb", tmp->ifa_name, 3) != 0 && strncmp("lo", tmp->ifa_name, 2) != 0 && tmp->ifa_addr &&
                     (tmp->ifa_flags & IFF_UP) && (tmp->ifa_flags & IFF_RUNNING)) {
                     struct sockaddr_in* sain = (struct sockaddr_in*)tmp->ifa_addr;
-                    unsigned long s_addr = sain->sin_addr.s_addr;
-                    buf[13] = s_addr >> 24; // IP
-                    buf[12] = s_addr >> 16;
-                    buf[11] = s_addr >> 8;
-                    buf[10] = s_addr & 0xFF;
+                    unsigned long ip = sain->sin_addr.s_addr; // not "s_addr", a macro on Windows
+                    buf[13] = ip >> 24; // IP
+                    buf[12] = ip >> 16;
+                    buf[11] = ip >> 8;
+                    buf[10] = ip & 0xFF;
 
                     struct sockaddr_in s;
                     memset(&s, '\0', sizeof(struct sockaddr_in));

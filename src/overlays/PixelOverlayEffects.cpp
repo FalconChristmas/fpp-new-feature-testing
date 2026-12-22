@@ -1681,7 +1681,7 @@ public:
             return false;
         }
 
-        std::string fullPath = startsWith(path, "/") ? path : FPP_DIR_IMAGE("/" + path);
+        std::string fullPath = IsAbsolutePath(path) ? path : FPP_DIR_IMAGE("/" + path);
         if (!FileExists(fullPath)) {
             WarningHolder::AddWarningTimeout(60, 34, "Image Overlay Effect - file not found: " + fullPath);
             LogErr(VB_CHANNELOUT, "Image Overlay Effect - file not found: %s\n", fullPath.c_str());

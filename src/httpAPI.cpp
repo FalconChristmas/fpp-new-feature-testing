@@ -35,7 +35,7 @@ extern std::atomic_int fppdStopSignalled;
 
 #ifdef PLATFORM_OSX
 #include <sys/sysctl.h>
-#else
+#elif !defined(PLATFORM_WINDOWS)
 #include <sys/ioctl.h>
 #include <sys/sysinfo.h>
 #endif
@@ -46,7 +46,9 @@ extern std::atomic_int fppdStopSignalled;
 
 #include <cstdlib>
 #include <ctime>
+#ifndef PLATFORM_WINDOWS
 #include <cxxabi.h>
+#endif
 #include <iomanip>
 #include <iostream>
 #include <list>
@@ -81,6 +83,7 @@ extern std::atomic_int fppdStopSignalled;
 #include "log.h"
 #include "mqtt.h"
 #include "settings.h"
+#include "SysSocket.h"
 #include "channeloutput/ChannelOutputSetup.h"
 #include "channeloutput/channeloutputthread.h"
 #include "channeltester/ChannelTester.h"
@@ -111,7 +114,7 @@ static long long startupTimeMS = GetMonotonicTimeMS();
 // (ipv6.disable=1, or disable_ipv6 on lo) has no ::1 and fails bind() with
 // EADDRNOTAVAIL. Port 0 keeps the probe from touching the real port.
 static bool canBindIPv6Loopback() {
-    int fd = socket(AF_INET6, SOCK_STREAM, 0);
+    int fd = OpenSocket(AF_INET6, SOCK_STREAM, 0);
     if (fd < 0) {
         LogInfo(VB_HTTP, "IPv6 unavailable (%s); HTTP API listening on IPv4 loopback only\n", strerror(errno));
         return false;
@@ -246,6 +249,8 @@ void GetCurrentFPPDStatus(Json::Value& result) {
     if (sysctl(mib, 2, &boot, &size, 0, 0) == 0 && gettimeofday(&now, 0) == 0) {
         systemUptimeSecs = (int)(now.tv_sec - boot.tv_sec);
     }
+#elif defined(PLATFORM_WINDOWS)
+    systemUptimeSecs = (int)(GetTickCount64() / 1000);
 #else
     struct sysinfo sysInf;
     if (sysinfo(&sysInf) == 0) {
@@ -1263,6 +1268,13 @@ void APIServer::Init(void) {
     // while a restart is tearing down ends the process instead of being
     // lost to the execlp().
     app.disableSigtermHandling();
+#ifdef PLATFORM_WINDOWS
+    // kill(pid, SIGTERM) from the front door, Ctrl-C, or the user signing out.
+    fpp_on_terminate([]() {
+        fppdStopSignalled = 1;
+        runMainFPPDLoop = 0;
+    });
+#else
     struct sigaction stopAct = {};
     stopAct.sa_handler = [](int) {
         fppdStopSignalled = 1;
@@ -1279,6 +1291,7 @@ void APIServer::Init(void) {
     sigaddset(&stopSigs, SIGINT);
     sigaddset(&stopSigs, SIGTERM);
     pthread_sigmask(SIG_UNBLOCK, &stopSigs, nullptr);
+#endif
 
     // Register the /fppdws status push endpoint and its 1s change-poll timer.
     // The explicit call also keeps StatusWebSocket.o's controller

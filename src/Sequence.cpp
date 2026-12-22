@@ -12,7 +12,7 @@
 
 #include "fpp-pch.h"
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
 #include <asm-generic/hugetlb_encode.h>
 #endif
 #include <sys/mman.h>
@@ -91,7 +91,7 @@ Sequence::Sequence() :
     // calloc'd pages cost nothing until something is written to them.
     m_bridgeData((uint8_t*)calloc(1, FPPD_MAX_CHANNEL_NUM)),
     m_seqData(nullptr) {
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     m_seqData = (char*)mmap(NULL, FPPD_MAX_CHANNEL_NUM, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | HUGETLB_FLAG_ENCODE_2MB, -1, 0);
 #endif
     if (m_seqData == nullptr || m_seqData == MAP_FAILED) {

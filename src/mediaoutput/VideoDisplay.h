@@ -79,7 +79,7 @@ public:
     uint64_t AttachFeed(GstElement* appsink, bool activate = true);
     // Pairs with AttachFeed()'s publishing of the display to a feed's
     // streaming threads (see FeedRefDisplay()).
-    void SyncWithAttach() const { m_attached.load(std::memory_order_acquire); }
+    void SyncWithAttach() const { (void)m_attached.load(std::memory_order_acquire); }
     void ActivateFeed(uint64_t token);
     // That feed has stopped: its frames are no longer shown (the last one
     // stays on screen).  No-op if another feed has been attached since.

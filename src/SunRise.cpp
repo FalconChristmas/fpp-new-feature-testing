@@ -172,11 +172,11 @@ SunRise::testSunRiseSet(int k, double offsetDays, double latitude, double longit
   //
   if ((VHz[0] < 0) && (VHz[2] > 0)) {
     if (!hasRise ||
-	(signbit(riseTime - queryTime) == signbit(eventTime - queryTime) &&
+	(signbit((double)(riseTime - queryTime)) == signbit((double)(eventTime - queryTime)) &&
 	 fabs(riseTime - queryTime) > fabs(eventTime - queryTime)) ||
-	(signbit(riseTime - queryTime) != signbit(eventTime - queryTime) &&
+	(signbit((double)(riseTime - queryTime)) != signbit((double)(eventTime - queryTime)) &&
 	 (hasSet && 
-	  signbit(riseTime - queryTime) == signbit(setTime - queryTime)))) {
+	  signbit((double)(riseTime - queryTime)) == signbit((double)(setTime - queryTime))))) {
       riseTime = eventTime;
       riseAz = az;
       hasRise = true;
@@ -184,11 +184,11 @@ SunRise::testSunRiseSet(int k, double offsetDays, double latitude, double longit
   }
   if ((VHz[0] > 0) && (VHz[2] < 0)) {
     if (!hasSet ||
-	(signbit(setTime - queryTime) == signbit(eventTime - queryTime) &&
+	(signbit((double)(setTime - queryTime)) == signbit((double)(eventTime - queryTime)) &&
 	 fabs(setTime - queryTime) > fabs(eventTime - queryTime)) ||
-	(signbit(setTime - queryTime) != signbit(eventTime - queryTime) &&
+	(signbit((double)(setTime - queryTime)) != signbit((double)(eventTime - queryTime)) &&
 	 (hasRise && 
-	  signbit(setTime - queryTime) == signbit(riseTime - queryTime)))) {
+	  signbit((double)(setTime - queryTime)) == signbit((double)(riseTime - queryTime))))) {
       setTime = eventTime;
       setAz = az;
       hasSet = true;

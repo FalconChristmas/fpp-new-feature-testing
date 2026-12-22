@@ -8,6 +8,14 @@ extern void MacOSSetVolume(int v);
 extern int MacOSGetVolume();
 #define USE_FRAMEBUFFER_SOCKET
 
+#elif defined(PLATFORM_WINDOWS)
+
+#define SHLIB_EXT ".dll"
+
+extern void WindowsSetVolume(int v);
+extern int WindowsGetVolume();
+#define USE_FRAMEBUFFER_SOCKET
+
 #else
 
 #define HAS_SPI

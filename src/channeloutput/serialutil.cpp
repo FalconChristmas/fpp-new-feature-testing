@@ -25,7 +25,9 @@
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef PLATFORM_WINDOWS
 #include <termios.h>
+#endif
 #include <unistd.h>
 
 #include "../log.h"
@@ -33,7 +35,9 @@
 #include "serialutil.h"
 #include "ChannelOutputSetup.h"
 
-#ifdef PLATFORM_OSX
+#ifdef PLATFORM_WINDOWS
+#include "../win32/WinSerial.h"
+#elif defined(PLATFORM_OSX)
 #include <IOKit/serial/ioss.h>
 #else
 // The following is in asm-generic/termios.h, but including that in a C++
@@ -70,6 +74,7 @@ struct termios2 {
  * by Matt Brown and Joachim Buermann.
  */
 
+#ifndef PLATFORM_WINDOWS
 speed_t SerialGetBaudRate(int baud) {
     switch (baud) {
     case 9600:
@@ -82,7 +87,7 @@ speed_t SerialGetBaudRate(int baud) {
         return B115200;
     case 230400:
         return B230400;
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     case 1000000:
         return B1000000;
 #endif
@@ -90,6 +95,7 @@ speed_t SerialGetBaudRate(int baud) {
         return B38400;
     }
 }
+#endif
 
 // Shared, so a write still running on an output's thread when the output
 // closes its port (USBDMX closes before stopping the thread) keeps the backend
@@ -121,7 +127,7 @@ int SerialAttachBackend(SerialPortBackend* backend) {
 // PocketBeagle 2 it is ttyS2, the name a PocketBeagle cape used for DMX, so a
 // config carried over from one would otherwise mix lighting data into it.
 bool SerialIsConsole(const char* device) {
-#ifdef PLATFORM_OSX
+#ifndef __linux__
     return false;
 #else
     char resolved[PATH_MAX];
@@ -149,6 +155,21 @@ bool SerialIsConsole(const char* device) {
  * Example: SerialOpen("/dev/ttyUSB0", 115200, "N81");
  */
 int SerialOpen(const char* device, int baud, const char* mode, bool output, bool configurePin, const char* desc) {
+#ifdef PLATFORM_WINDOWS
+    if (strlen(mode) != 3) {
+        LogErr(VB_CHANNELOUT, "%s: Invalid Serial Port Mode: %s\n", device, mode);
+        AddOutputConfigWarning(38, std::string(device) + ": invalid serial port mode '" + mode + "'");
+        return -1;
+    }
+    std::string error;
+    SerialPortBackend* port = OpenWinSerialPort(device, baud, mode, error);
+    if (!port) {
+        LogErr(VB_CHANNELOUT, "%s: Error opening serial port: %s\n", device, error.c_str());
+        AddOutputConfigWarning(38, std::string(device) + ": could not open serial port (" + error + ")");
+        return -1;
+    }
+    return SerialAttachBackend(port);
+#else
     if (SerialIsConsole(device)) {
         // the console is set on the kernel command line, so the config has
         // to change; like the other open failures here it comes down when
@@ -307,6 +328,7 @@ int SerialOpen(const char* device, int baud, const char* mode, bool output, bool
     }
 
     return fd;
+#endif
 }
 int SerialOpen(const char* device, int baud, const char* mode, bool output) {
     return SerialOpen(device, baud, mode, output, true, "");
@@ -320,9 +342,11 @@ int SerialClose(int fd) {
         std::lock_guard<std::mutex> l(backendsLock);
         isBackend = backends.erase(fd) != 0;
     }
+#ifndef PLATFORM_WINDOWS
     if (!isBackend) {
         tcflush(fd, TCOFLUSH);
     }
+#endif
 
     return close(fd);
 }
@@ -332,9 +356,11 @@ int SerialSendBreak(int fd, int duration) {
         b->sendBreak(duration);
         return 0;
     }
+#ifndef PLATFORM_WINDOWS
     ioctl(fd, TIOCSBRK);
     usleep(duration);
     ioctl(fd, TIOCCBRK);
+#endif
 
     return 0;
 }
@@ -343,11 +369,13 @@ int SerialResetRTS(int fd) {
     if (getBackend(fd)) {
         return 0;
     }
+#ifndef PLATFORM_WINDOWS
     int CtrlFlag = TIOCM_RTS;
     if (ioctl(fd, TIOCMBIC, &CtrlFlag) < 0) {
         LogErr(VB_CHANNELOUT, "Error clearing RTS \n");
         return -1;
     }
+#endif
 
     return 0;
 }
@@ -394,14 +422,26 @@ int SerialWrite(int fd, const void* data, int len) {
     return write(fd, data, len);
 }
 
+int SerialQueuedBytes(int fd) {
+    if (auto b = getBackend(fd)) {
+        return b->queued();
+    }
+#ifndef PLATFORM_WINDOWS
+    int queued = 0;
+    if (ioctl(fd, TIOCOUTQ, &queued) == 0) {
+        return queued;
+    }
+#endif
+    return 0;
+}
+
 bool SerialWaitDrained(int fd, int timeoutMs) {
     if (auto b = getBackend(fd)) {
         return b->waitDrained(timeoutMs);
     }
     uint64_t deadline = GetMonotonicTimeMS() + timeoutMs;
     while (true) {
-        int queued = 0;
-        if (ioctl(fd, TIOCOUTQ, &queued) < 0 || queued <= 0) {
+        if (SerialQueuedBytes(fd) <= 0) {
             return true;
         }
         if (GetMonotonicTimeMS() >= deadline) {

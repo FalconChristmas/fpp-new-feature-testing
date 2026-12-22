@@ -31,8 +31,18 @@
 
 #define DEBUG_PRINT(A)
 #define DEBUG_PRINTLN(A)
-#define DEBUG_PRINTF(x...)
-#define DEBUG_PRINTF_P(x...)
+#define DEBUG_PRINTF(...)
+#define DEBUG_PRINTF_P(...)
+
+// An array whose size is only known at run time.  MSVC has none on the stack.
+#ifdef _MSC_VER
+#include <vector>
+#define FPP_STACK_ARRAY(TYPE, NAME, SIZE)   \
+    std::vector<TYPE> NAME##Storage(SIZE); \
+    TYPE* NAME = NAME##Storage.data()
+#else
+#define FPP_STACK_ARRAY(TYPE, NAME, SIZE) TYPE NAME[SIZE]
+#endif
 
 typedef unsigned char byte;
 typedef std::string String;

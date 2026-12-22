@@ -15,6 +15,10 @@
 #define FPP_SOCKET_PATH "/var/tmp/fppd"
 #define FPP_SERVER_SOCKET "/var/tmp/fppd/FPPD"
 #define FPP_CLIENT_SOCKET "/var/tmp/fppd/FPP"
+#elif defined(PLATFORM_WINDOWS)
+#define FPP_SOCKET_PATH fpp_runtime_path("")
+#define FPP_SERVER_SOCKET fpp_runtime_path("FPPD")
+#define FPP_CLIENT_SOCKET fpp_runtime_path("FPP")
 #else
 #define FPP_SOCKET_PATH "/run/fppd"
 #define FPP_SERVER_SOCKET "/run/fppd/FPPD"

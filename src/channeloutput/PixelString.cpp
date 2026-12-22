@@ -15,6 +15,7 @@
 #include "fpp-json.h"
 
 // not in fpp-pch.h; libc++ pulls them in transitively but libstdc++ does not
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <tuple>

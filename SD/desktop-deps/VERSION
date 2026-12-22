@@ -1,0 +1,5 @@
+# The release of https://github.com/FalconChristmas/fpp-dependencies the
+# desktop apps are built with.  "fetch.sh --update RELEASE" rewrites this file.
+FPP_DEPS_RELEASE=0.1
+FPP_DEPS_SHA256_macos=31fd7d65b28642c376b2e2016fcabc17e99127cbc40a2ea299483147c94d56ce
+FPP_DEPS_SHA256_windows=614528a765c4e4c8cb31d4bf422a4d374a254041f816adce3458bc0ba28b0d76

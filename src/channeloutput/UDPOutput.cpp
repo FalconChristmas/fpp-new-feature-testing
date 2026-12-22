@@ -14,7 +14,7 @@
 
 #include "fpp-json.h"
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
 #include <linux/sockios.h>
 #include <sys/ioctl.h>
 #endif
@@ -112,7 +112,7 @@ static bool isValidInterfaceName(const std::string& n) {
     return true;
 }
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
 // SO_MAX_PACING_RATE only works if the interface's root qdisc is fq.
 // Some kernels expose the qdisc name in sysfs; fall back to asking tc.
 static bool queryInterfaceHasFQ(const std::string& iface) {
@@ -657,7 +657,7 @@ static bool UniverseRangeFits(const Json::Value& s, int type) {
 // wanted.  Forks tc, so not on the frame path: Init() and the network
 // callback only.
 void UDPOutput::InstallFQIfMissing(const std::string& dev) {
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     if (!pacingWanted || !IsShowEthernetInterface(dev) || !InterfaceHasRoutableIPv4(dev)) {
         return;
     }
@@ -679,7 +679,7 @@ void UDPOutput::InstallFQIfMissing(const std::string& dev) {
 // unpaced until fppd restarted.  The rates are set before the flag, which
 // the frame thread reads without socketMutex.
 bool UDPOutput::EnablePacing() {
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     if (pacingEnabled) {
         return true;
     }
@@ -836,7 +836,7 @@ int UDPOutput::Init(Json::Value config) {
         }
     }
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     // Kernel-level packet pacing.  Bursting a full frame at line rate overruns
     // switch buffers on the 1G->100M speed mismatch to most pixel controllers
     // and the drops are silent.  With the fq qdisc installed (fppinit does this
@@ -1311,7 +1311,7 @@ void UDPOutput::UnregisterExternalOutput(const void* owner) {
 }
 
 static void flushBuffers(int socket, int msgs, int total) {
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     int bytes_in_buffer = 0;
     if (ioctl(socket, SIOCOUTQ, &bytes_in_buffer) == 0) {
         // Check bytes_in_buffer, if its too high, wait for it to drain
@@ -1395,7 +1395,7 @@ int UDPOutput::SendMessages(unsigned int socketKey, SendSocketInfo* socketInfo, 
             outputCount += oc;
         }
         if (outputCount != msgCount) {
-#ifndef PLATFORM_OSX
+#ifdef __linux__
             if (!paced) {
                 flushBuffers(sendSocket, outputCount, msgCount);
             }
@@ -1408,7 +1408,7 @@ int UDPOutput::SendMessages(unsigned int socketKey, SendSocketInfo* socketInfo, 
             oc = sendmmsg(sendSocket, &msgs[outputCount], std::min(outMsgCnt, maxBatch), MSG_DONTWAIT);
             while (oc > 0) {
                 outputCount += oc;
-#ifndef PLATFORM_OSX
+#ifdef __linux__
                 if (!paced) {
                     flushBuffers(sendSocket, outputCount, msgCount);
                 }
@@ -1684,7 +1684,7 @@ int UDPOutput::SendData(unsigned char* channelData) {
             t2 = clock.now();
         }
         if (doneWorkCount == total) {
-#ifndef PLATFORM_OSX
+#ifdef __linux__
             // now make sure the buffers are drained for the early packets so that they are
             // fully received before we send the late packets (sync or broadcast).
             // Only worth the wait if there actually are late packets this frame.
@@ -1813,7 +1813,7 @@ int UDPOutput::SendData(unsigned char* channelData) {
 // Not 57: that id belongs to the plugin-reinstall warning (Plugins.cpp), and
 // sharing it gave this banner that warning's title and help.
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
 // Total packets dropped by the qdiscs on the ethernet interfaces.  This is
 // the only place fq enqueue drops (e.g. flow_limit) are visible: they return
 // NET_XMIT_CN, which UDP reports to the sender as success, so neither
@@ -1883,7 +1883,7 @@ static void CheckPacingBudget(const std::vector<PacingBudgetDest>& dests,
 }
 
 void UDPOutput::CheckLocalDrops() {
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     // The protocols have no acks, so the only drops we can actually see are the
     // local ones.  Surface them so users can tell "player is dropping" apart
     // from "switch/controller is dropping".
@@ -2213,7 +2213,7 @@ int UDPOutput::setupSendSocket(int sendSocket, int port, bool broadCast, bool mu
     // prioritize it out of the box and on wifi it maps to the WMM voice queue.
     int tos = 0xB8;
     setsockopt(sendSocket, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     // ahead of fppd's own HTTP/MQTT/curl traffic in the local qdisc
     int prio = 6;
     setsockopt(sendSocket, SOL_SOCKET, SO_PRIORITY, &prio, sizeof(prio));
@@ -2241,7 +2241,7 @@ int UDPOutput::setupSendSocket(int sendSocket, int port, bool broadCast, bool mu
             close(sendSocket);
             return -1;
         }
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     } else if (multiCast) {
         static struct sockaddr_in address;
         memcpy(&address, &localAddress, sizeof(localAddress));
@@ -2259,7 +2259,7 @@ int UDPOutput::setupSendSocket(int sendSocket, int port, bool broadCast, bool mu
         if (bind(sendSocket, (struct sockaddr*)&address, sizeof(struct sockaddr_in)) == -1) {
             LogErr(VB_CHANNELOUT, "Error in bind:errno=%d, %s\n", errno, FPPstrerror(errno));
         }
-#ifndef PLATFORM_OSX
+#ifdef __linux__
         if (connect(sendSocket, (struct sockaddr*)&address, sizeof(address)) < 0) {
             LogErr(VB_CHANNELOUT, "Error connecting IP_MULTICAST_LOOP socket\n");
         }

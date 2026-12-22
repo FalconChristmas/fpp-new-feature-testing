@@ -11,6 +11,8 @@
  * included LICENSE.LGPL file.
  */
 
+#include "../PluginABISymbol.h"
+
 #include <atomic>
 #include <condition_variable>
 #include "fpp-json.h"
@@ -256,10 +258,10 @@ private:
 // construction - a plugin that does not include Commands.h is unaffected.
 #ifdef __cplusplus
 extern "C" {
-__attribute__((weak, visibility("default"))) unsigned int fpp_command_arg_abi_size() {
+FPP_ABI_SYMBOL unsigned int fpp_command_arg_abi_size() {
     return (unsigned int)sizeof(Command::CommandArg);
 }
-__attribute__((weak, visibility("default"))) unsigned int fpp_command_abi_size() {
+FPP_ABI_SYMBOL unsigned int fpp_command_abi_size() {
     return (unsigned int)sizeof(Command);
 }
 }

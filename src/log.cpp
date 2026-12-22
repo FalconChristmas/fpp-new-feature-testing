@@ -17,10 +17,11 @@
 #include <atomic>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/time.h>
+#ifndef PLATFORM_WINDOWS
 #include <sys/utsname.h>
 #include <pwd.h>
+#endif
 #include <sys/types.h>
 #include <chrono>
 #include <mutex>
@@ -147,7 +148,14 @@ static bool stdoutIsInteractive() {
 // it. The [facility] field cannot carry this: it is a subsystem *within* fppd
 // (General/ChannelOut/Playlist/...), not a program.
 static const char* logProgramName() {
-#ifdef PLATFORM_OSX
+#ifdef PLATFORM_WINDOWS
+    static const std::string name = [] {
+        std::string p = __argv && __argv[0] ? __argv[0] : "fpp";
+        p = p.substr(p.find_last_of("/\\") + 1);
+        return p.substr(0, p.rfind(".exe"));
+    }();
+    return name.c_str();
+#elif defined(PLATFORM_OSX)
     return getprogname();
 #else
     return program_invocation_short_name;
@@ -179,12 +187,14 @@ static bool logFileOwner(uid_t& uid, gid_t& gid) {
     static gid_t cachedGid = 0;
     if (!resolved) {
         resolved = true;
+#ifndef PLATFORM_WINDOWS
         struct passwd* pw = getpwnam("fpp");
         if (pw) {
             cachedUid = pw->pw_uid;
             cachedGid = pw->pw_gid;
             haveOwner = true;
         }
+#endif
     }
     uid = cachedUid;
     gid = cachedGid;
@@ -534,7 +544,8 @@ void _LogWrite(const char* file, int line, int level, FPPLoggerInstance& facilit
     thread_local char cachedDateTime[20]; // "YYYY-MM-DD HH:MM:SS"
     if (tv.tv_sec != cachedSec) {
         struct tm tm;
-        localtime_r(&tv.tv_sec, &tm);
+        time_t now = tv.tv_sec;
+        localtime_r(&now, &tm);
         snprintf(cachedDateTime, sizeof(cachedDateTime),
                  "%4d-%.2d-%.2d %.2d:%.2d:%.2d",
                  1900 + tm.tm_year, tm.tm_mon + 1, tm.tm_mday,
@@ -781,9 +792,11 @@ void logVersionInfo(void) {
     // broken per kernel, and asking a user for `uname -a` days after the fact
     // is unreliable -- the box may have been updated since. Log it with the
     // rest of the version banner so every fppd.log answers it on its own.
+#ifndef PLATFORM_WINDOWS
     struct utsname un;
     if (uname(&un) == 0) {
         LogErr(VB_ALL, "Kernel: %s %s (%s)\n", un.sysname, un.release, un.machine);
     }
+#endif
     LogErr(VB_ALL, "=========================================\n");
 }

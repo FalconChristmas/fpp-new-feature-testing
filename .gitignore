@@ -37,6 +37,8 @@ src/fsequtils
 src/fpprtc
 src/fppinit
 src/fpp-frontdoor
+src/*.exe
+src/*.pdb
 src/util/seqdump
 src/Makefile.local
 src/libfpp*.so

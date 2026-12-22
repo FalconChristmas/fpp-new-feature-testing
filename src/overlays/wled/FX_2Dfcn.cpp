@@ -453,7 +453,7 @@ void Segment::moveX(int delta, bool wrap) {
   const int vH = vHeight();  // segment height in logical pixels (is always >= 1)
   int absDelta = abs(delta);
   if (absDelta >= vW) return;
-  uint32_t newPxCol[vW];
+  FPP_STACK_ARRAY(uint32_t, newPxCol, vW);
   int newDelta;
   int stop = vW;
   int start = 0;
@@ -479,7 +479,7 @@ void Segment::moveY(int delta, bool wrap) {
   const int vH = vHeight();  // segment height in logical pixels (is always >= 1)
   int absDelta = abs(delta);
   if (absDelta >= vH) return;
-  uint32_t newPxCol[vH];
+  FPP_STACK_ARRAY(uint32_t, newPxCol, vH);
   int newDelta;
   int stop = vH;
   int start = 0;

@@ -12,6 +12,7 @@
 
 #include "Desktop.h"
 #include "Supervisor.h"
+#include "../SysSocket.h"
 
 #include <fcntl.h>
 #include <netdb.h>
@@ -54,7 +55,7 @@ bool canListen(const std::string& addr, int port) {
     if (getaddrinfo(addr.c_str(), std::to_string(port).c_str(), &hints, &res) != 0 || !res) {
         return false;
     }
-    int fd = socket(res->ai_family, SOCK_STREAM, 0);
+    int fd = OpenSocket(res->ai_family, SOCK_STREAM, 0);
     if (fd < 0) {
         bool noIPv6 = res->ai_family == AF_INET6 && errno == EAFNOSUPPORT;
         freeaddrinfo(res);
@@ -253,12 +254,20 @@ bool setUpDesktop(const DesktopOptions& options, DesktopSetup& setup, std::strin
         return false;
     }
     setup.fppd = setup.tree + "/src/fppd";
+#ifdef PLATFORM_WINDOWS
+    setup.fppd += ".exe";
+#endif
 
     setup.media = options.media.empty() ? defaultMediaDir() : options.media;
     while (setup.media.size() > 1 && setup.media.back() == '/') {
         setup.media.pop_back();
     }
-    if (setup.media.empty() || setup.media[0] != '/') {
+#ifdef PLATFORM_WINDOWS
+    bool absolute = setup.media.size() > 2 && setup.media[1] == ':' && (setup.media[2] == '/' || setup.media[2] == '\\');
+#else
+    bool absolute = !setup.media.empty() && setup.media[0] == '/';
+#endif
+    if (!absolute) {
         error = "the media folder must be an absolute path: " + setup.media;
         return false;
     }

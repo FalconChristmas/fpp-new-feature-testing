@@ -238,7 +238,11 @@ void hsv2rgb_spectrum( const struct CHSV& hsv, CRGB& rgb)
 /// This macro does its best to convince the compiler that
 /// the variable is used in this location, to help control
 /// code motion and de-duplication that would result in a slowdown.
+#ifdef _MSC_VER
+#define FORCE_REFERENCE(var)  (void)(var)
+#else
 #define FORCE_REFERENCE(var)  asm volatile( "" : : "r" (var) )
+#endif
 
 
 /// @cond

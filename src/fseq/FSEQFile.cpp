@@ -31,7 +31,7 @@ using namespace std::literals::chrono_literals;
 #include <inttypes.h>
 #include <stdio.h>
 
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && !defined(PLATFORM_WINDOWS)
 #include <wx/wx.h>
 int gettimeofday(struct timeval* tp, struct timezone* tzp) {
     // Note: some broken versions only have 8 trailing zero's, the correct epoch has 9 trailing zero's
@@ -70,7 +70,7 @@ static void SetThreadName(const std::string& name) {
 #endif
 }
 
-#if defined(PLATFORM_OSX)
+#if defined(PLATFORM_OSX) || defined(PLATFORM_WINDOWS)
 #define PLATFORM_UNKNOWN
 #endif
 

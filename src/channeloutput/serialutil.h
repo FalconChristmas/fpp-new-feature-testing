@@ -27,6 +27,8 @@ public:
     // holds the line low for us microseconds, then marks before what follows
     virtual void sendBreak(int us) = 0;
     virtual bool waitDrained(int timeoutMs) = 0;
+    // bytes taken by write() that have not gone out yet
+    virtual int queued() { return 0; }
 };
 int SerialAttachBackend(SerialPortBackend* backend);
 
@@ -46,6 +48,8 @@ int SerialWriteAll(int fd, const void* data, int len, int timeoutMs);
 // Waits (up to timeoutMs) for everything queued on the tty to be sent.
 // Returns false on timeout.
 bool SerialWaitDrained(int fd, int timeoutMs);
+// Bytes written to the port that have not gone out yet; 0 if it can't say.
+int SerialQueuedBytes(int fd);
 int SerialResetRTS(int fd);
 // write() for an output that must not wait: sends what fits now and returns
 // the bytes taken, as a plain write() to a non-blocking tty does

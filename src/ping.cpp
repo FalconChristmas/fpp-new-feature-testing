@@ -177,8 +177,12 @@ public:
     ~PingInfo() {}
 
     void Initialize() {
+#ifdef PLATFORM_WINDOWS
+        // Raw ICMP needs administrator rights there; this socket does not.
+        pingSocket = fpp_icmp_socket();
+#else
         int flags = 0;
-#ifndef PLATFORM_OSX
+#ifdef __linux__
         flags = SOCK_NONBLOCK;
 #endif
         if (getuid()) {
@@ -186,6 +190,7 @@ public:
         } else {
             pingSocket = OpenSocket(AF_INET, SOCK_RAW | flags, IPPROTO_ICMP);
         }
+#endif
         isRunning = 1;
 
         pingThread = new std::thread(&PingManager::PingInfo::runPingLoop, this);
@@ -331,6 +336,9 @@ public:
                     }
                     // Check the IP header
                     ip = (struct ip*)((char*)packet);
+#ifdef PLATFORM_WINDOWS
+                    from.sin_addr = ip->ip_src; // it comes through a loopback socket
+#endif
                     int hlen = sizeof(struct ip);
                     if (ret >= (hlen + ICMP_MINLEN)) {
                         // Now the ICMP part
@@ -497,7 +505,11 @@ public:
         int cc = DEFDATALEN + ICMP_MINLEN;
         target->icp->icmp_seq++;
         in_cksum(target->icp, cc);
+#ifdef PLATFORM_WINDOWS
+        fpp_icmp_echo(pingSocket, &target->to, target->outpack, cc, (int)target->timeoutMS);
+#else
         sendto(pingSocket, (char*)target->outpack, cc, 0, (struct sockaddr*)&target->to, (socklen_t)sizeof(struct sockaddr_in));
+#endif
     }
     void ping(const std::string& target, int timeout, std::function<void(int)> callback) {
         PingTarget* t = new PingTarget(target, timeout, callback);

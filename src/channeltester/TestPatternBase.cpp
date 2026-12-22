@@ -14,6 +14,8 @@
 
 #include "fpp-json.h"
 
+#include <algorithm>
+
 #include "../common.h"
 #include "../log.h"
 

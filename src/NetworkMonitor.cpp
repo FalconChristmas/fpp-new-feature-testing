@@ -12,7 +12,7 @@
 
 #include "fpp-pch.h"
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <bits/types/struct_iovec.h>
@@ -34,7 +34,7 @@
 
 NetworkMonitor NetworkMonitor::INSTANCE;
 
-#ifndef PLATFORM_OSX
+#ifdef __linux__
 // IFF_UP/IFF_RUNNING of each interface as of its last RTM_NEWLINK, by index.
 // RTM_NEWLINK is not only a state change: a Wi-Fi driver sends one for every
 // scan result and statistics update, several a second, and each used to flush
@@ -62,7 +62,7 @@ static bool linkStateChanged(int index, unsigned flags, bool deleted) {
 #endif
 
 void NetworkMonitor::Init(std::map<int, std::function<bool(int)>>& callbacks) {
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     int nl_socket = OpenSocket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
     if (nl_socket < 0) {
         LogWarn(VB_GENERAL, "Could not create NETLINK socket.\n");

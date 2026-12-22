@@ -1174,6 +1174,9 @@ int main(int argc, char** argv) {
         });
     }
     a.run();
+#ifdef PLATFORM_WINDOWS
+    fpp_on_terminate([]() { app().quit(); });
+#endif
     // drogon quits on SIGTERM and SIGINT; fppd goes with the front door.
     stopSupervisor();
     return 0;

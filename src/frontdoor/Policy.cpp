@@ -326,6 +326,9 @@ bool passwordMatches(const std::string& password, const std::string& hash) {
     data.initialized = 0;
     const char* out = crypt_r(password.c_str(), hash.c_str(), &data);
     return out && hash == out;
+#elif defined(PLATFORM_WINDOWS)
+    // No crypt() at all: only {SHA} hashes can match.
+    return false;
 #else
     // macOS's crypt() has DES only: a bcrypt hash never matches here.
     static std::mutex cryptLock;

@@ -7934,7 +7934,7 @@ static void soapPixels(bool isRow, uint8_t *noise3d, CRGB *pixels) {
   const int  amplitude = max(1, (tCR - 8) >> 3) * (1 + (SEGMENT.custom1 >> 5));
   const int  shift = 0; //(128 - SEGMENT.custom2)*2;
 
-  CRGB ledsbuff[tCR];
+  FPP_STACK_ARRAY(CRGB, ledsbuff, tCR);
 
   for (int i = 0; i < tRC; i++) {
     int amount   = ((int)noise3d[isRow ? i*cols : i] - 128) * amplitude + shift; // use first row/column: XY(0,i)/XY(i,0)
@@ -10832,7 +10832,7 @@ uint16_t mode_particleSpringy(void) {
   }
   int dxlimit = (2 + ((255 - SEGMENT.speed) >> 5)) * springlength; // limit for spring length to avoid overstretching
 
-  int springforce[PartSys->usedParticles]; // spring forces
+  FPP_STACK_ARRAY(int, springforce, PartSys->usedParticles); // spring forces
   memset(springforce, 0, PartSys->usedParticles * sizeof(int32_t)); // reset spring forces
 
   // calculate spring forces and limit particle positions

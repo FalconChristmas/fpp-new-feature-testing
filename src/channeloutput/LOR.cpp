@@ -16,7 +16,6 @@
 
 #include <cstdint>
 #include <fcntl.h>
-#include <termios.h>
 #include <unistd.h>
 
 #include "../Warnings.h"

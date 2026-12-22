@@ -24,7 +24,9 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#ifndef PLATFORM_WINDOWS
 #include <spawn.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -166,6 +168,11 @@ static YtDlpResult RunYtDlp(const std::string& format, const std::string& uri, b
         return res;
     }
     fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+#ifdef PLATFORM_WINDOWS
+    const int childFds[3] = { -1, fds[1], fds[1] };
+    pid_t pid = fpp_spawn("yt-dlp", argv.data(), nullptr, nullptr, childFds);
+    int rc = pid < 0 ? errno : 0;
+#else
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
@@ -179,6 +186,7 @@ static YtDlpResult RunYtDlp(const std::string& format, const std::string& uri, b
     int rc = posix_spawnp(&pid, "yt-dlp", &actions, &attr, argv.data(), FPP_ENVIRON);
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attr);
+#endif
     close(fds[1]);
     if (rc != 0) {
         close(fds[0]);

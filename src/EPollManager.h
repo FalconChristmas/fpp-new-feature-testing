@@ -20,7 +20,18 @@
 // (as Timers::addPeriodicTimer does) or bump FPP_PLUGIN_API_VERSION in
 // Plugin.h. See .claude/PLUGIN-ABI.md for which plugins use what.
  
-#ifdef PLATFORM_OSX
+#ifdef PLATFORM_WINDOWS
+// Windows has neither: poll() over the registered descriptors, which have to be
+// sockets (win32/include/fpp_posix.h makes pipe() one).
+#define USE_POLL
+#ifndef EPOLLIN
+#define EPOLLIN  0x001
+#define EPOLLPRI 0x002
+#define EPOLLOUT 0x004
+#define EPOLLERR 0x008
+#define EPOLLHUP 0x010
+#endif
+#elif defined(PLATFORM_OSX)
 #include <sys/event.h>
 #define USE_KQUEUE
 // macOS uses kqueue rather than Linux epoll, so <sys/epoll.h> is unavailable.
@@ -97,6 +108,15 @@ private:
     std::mutex timerLock;
     std::function<void()> timerCallback;
     std::map<int, std::function<bool(int)>> callbacks;
+#ifdef USE_POLL
+    // Ends a poll() in progress so that it sees a change made from another thread.
+    void wake();
+    // epollf and timerFd are the read and write ends of the wake pipe.  These
+    // three are guarded by timerLock.
+    std::map<int, uint32_t> watched;
+    long long timerDeadline = 0; // GetMonotonicTimeMS(), 0 for none
+    bool wakePending = false;
+#endif
 #ifdef USE_KQUEUE
     static constexpr uintptr_t KQUEUE_TIMER_IDENT = 0xFFFFFFFE;
 #endif

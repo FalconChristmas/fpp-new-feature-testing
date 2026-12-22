@@ -49,11 +49,15 @@
 #define CTRL_PKT_PLUGIN 5
 #define CTRL_PKT_FPPCOMMAND 6
 
-typedef struct __attribute__((packed)) {
+// The size on the wire, whatever the compiler.
+#pragma pack(push, 1)
+typedef struct {
     char fppd[4];          // 'FPPD'
     uint8_t pktType;       // Control Packet Type
     uint16_t extraDataLen; // Length of extra data following Control Packet
 } ControlPkt;
+#pragma pack(pop)
+static_assert(sizeof(ControlPkt) == 7);
 
 typedef struct {
     char command[1]; // Null-terminated Command to process
@@ -73,7 +77,8 @@ typedef struct {
 #define SYNC_FILE_SEQ 0
 #define SYNC_FILE_MEDIA 1
 
-typedef struct __attribute__((packed)) {
+#pragma pack(push, 1)
+typedef struct {
     uint8_t pktType;      // Sync Packet Type
     uint8_t fileType;     // File Type being synced
     uint32_t frameNumber; // Sequence frames displayed on Master
@@ -81,6 +86,8 @@ typedef struct __attribute__((packed)) {
     char filename[1];     // Null-terminated File Name to play on Slave
                           // (data may continue past this header)
 } SyncPkt;
+#pragma pack(pop)
+static_assert(sizeof(SyncPkt) == 11);
 
 typedef enum systemType {
     kSysTypeUnknown = 0x00,

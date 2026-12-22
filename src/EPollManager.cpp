@@ -12,6 +12,7 @@
 
 #include "EPollManager.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -23,11 +24,25 @@
 #ifdef PLATFORM_OSX
 #include "MacOSApp.h"
 #endif
+#ifdef USE_POLL
+#include <poll.h>
+#include <vector>
+#endif
 
 EPollManager EPollManager::INSTANCE;
 
 EPollManager::EPollManager() {
-#ifdef USE_KQUEUE
+#ifdef USE_POLL
+    int fds[2];
+    if (pipe(fds) == 0) {
+        epollf = fds[0];
+        timerFd = fds[1];
+        fcntl(epollf, F_SETFL, O_NONBLOCK);
+        fcntl(timerFd, F_SETFL, O_NONBLOCK);
+    } else {
+        LogWarn(VB_GENERAL, "Failed to create the wake pipe: %s\n", FPPstrerror(errno));
+    }
+#elif defined(USE_KQUEUE)
     epollf = kqueue();
 #else
     epollf = epoll_create1(EPOLL_CLOEXEC);
@@ -66,17 +81,36 @@ void EPollManager::shutdown() {
 #endif
     close(epollf);
     epollf = -1;
+#ifdef USE_POLL
+    watched.clear();
+    timerDeadline = 0;
+#endif
     lock.unlock();
     callbacks.clear();
     timerCallback = nullptr;
 }
+
+#ifdef USE_POLL
+void EPollManager::wake() {
+    if (!wakePending && timerFd >= 0) {
+        wakePending = write(timerFd, "", 1) == 1;
+    }
+}
+#endif
 
 void EPollManager::addFileDescriptor(int fd, std::function<bool(int)>& callback) {
     if (epollf == -1) {
         // EPoll has been shutdown, cannot add file descriptor
         return;
     }
-#ifdef USE_KQUEUE
+#ifdef USE_POLL
+    int rc = 0;
+    {
+        std::lock_guard<std::mutex> lock(timerLock);
+        watched[fd] = EPOLLIN;
+        wake();
+    }
+#elif defined(USE_KQUEUE)
     struct kevent change;
     EV_SET(&change, fd, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, NULL);
     int rc = kevent(epollf, &change, 1, NULL, 0, NULL);
@@ -100,7 +134,14 @@ void EPollManager::removeFileDescriptor(int fd) {
         return;
     }
     // Implementation for removing a file descriptor from the epoll instance
-#ifdef USE_KQUEUE
+#ifdef USE_POLL
+    int rc = 0;
+    {
+        std::lock_guard<std::mutex> lock(timerLock);
+        watched.erase(fd);
+        wake();
+    }
+#elif defined(USE_KQUEUE)
     struct kevent change;
     EV_SET(&change, fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
     int rc = kevent(epollf, &change, 1, NULL, 0, NULL);
@@ -141,7 +182,10 @@ void EPollManager::armTimer(long long deadlineMS) {
         relativeMS = 1; // fire ASAP but not zero (which disarms on Linux)
     }
 
-#ifdef USE_KQUEUE
+#ifdef USE_POLL
+    timerDeadline = GetMonotonicTimeMS() + relativeMS;
+    wake();
+#elif defined(USE_KQUEUE)
     // kqueue EVFILT_TIMER default unit is milliseconds (no flag needed)
     struct kevent change;
     EV_SET(&change, KQUEUE_TIMER_IDENT, EVFILT_TIMER, EV_ADD | EV_ENABLE | EV_ONESHOT, 0, relativeMS, NULL);
@@ -162,7 +206,9 @@ void EPollManager::disarmTimer() {
     if (epollf == -1) {
         return;
     }
-#ifdef USE_KQUEUE
+#ifdef USE_POLL
+    timerDeadline = 0;
+#elif defined(USE_KQUEUE)
     struct kevent change;
     EV_SET(&change, KQUEUE_TIMER_IDENT, EVFILT_TIMER, EV_DELETE, 0, 0, NULL);
     kevent(epollf, &change, 1, NULL, 0, NULL);
@@ -179,7 +225,14 @@ void EPollManager::updateFileDescriptorEvents(int fd, uint32_t events) {
     if (epollf == -1) {
         return;
     }
-#ifdef USE_KQUEUE
+#ifdef USE_POLL
+    std::lock_guard<std::mutex> lock(timerLock);
+    auto it = watched.find(fd);
+    if (it != watched.end()) {
+        it->second = events;
+        wake();
+    }
+#elif defined(USE_KQUEUE)
     struct kevent changes[2];
     int n = 0;
     EV_SET(&changes[n++], fd, EVFILT_READ,
@@ -217,6 +270,57 @@ bool EPollManager::invokeCallback(int fd) {
 
 EPollManager::WaitResult EPollManager::waitForEvents(int mstimeout) {
     // Implementation for waiting for events and calling the appropriate callbacks
+#ifdef USE_POLL
+    std::vector<struct pollfd> fds;
+    long long deadline = 0;
+    {
+        std::lock_guard<std::mutex> lock(timerLock);
+        if (epollf == -1) {
+            return WaitResult::FAILED;
+        }
+        fds.push_back({ epollf, POLLIN, 0 });
+        for (auto& [fd, events] : watched) {
+            short e = ((events & EPOLLIN) ? POLLIN : 0) | ((events & EPOLLOUT) ? POLLOUT : 0);
+            fds.push_back({ fd, e, 0 });
+        }
+        deadline = timerDeadline;
+    }
+    long long wait = mstimeout;
+    if (deadline) {
+        long long left = std::max(0LL, deadline - GetMonotonicTimeMS());
+        wait = wait < 0 ? left : std::min(wait, left);
+    }
+    int ready = poll(fds.data(), fds.size(), (int)wait);
+    if (ready < 0) {
+        return WaitResult::FAILED;
+    }
+    bool fire = false;
+    {
+        std::lock_guard<std::mutex> lock(timerLock);
+        if (fds[0].revents && epollf != -1) {
+            char drain[16];
+            while (read(epollf, drain, sizeof(drain)) > 0) {
+            }
+            wakePending = false;
+        }
+        if (timerDeadline && GetMonotonicTimeMS() >= timerDeadline) {
+            timerDeadline = 0; // one shot, as the others
+            fire = true;
+        }
+    }
+    if (fire && timerCallback) {
+        timerCallback();
+    }
+    bool anyTrue = false;
+    bool anyEvent = fire;
+    for (size_t i = 1; i < fds.size(); i++) {
+        if (fds[i].revents) {
+            anyEvent = true;
+            anyTrue |= invokeCallback(fds[i].fd);
+        }
+    }
+    return anyTrue ? WaitResult::SOME_TRUE : anyEvent ? WaitResult::ALL_FALSE : WaitResult::TIMEOUT;
+#else
     constexpr int MAX_EVENTS = 40;
 #ifdef USE_KQUEUE
 #ifdef PLATFORM_OSX
@@ -269,4 +373,5 @@ EPollManager::WaitResult EPollManager::waitForEvents(int mstimeout) {
         return WaitResult::TIMEOUT;
     }
     return retVal ? WaitResult::SOME_TRUE : WaitResult::ALL_FALSE;
+#endif
 }

@@ -1079,6 +1079,11 @@ bool AES67Manager::StartPtp4l(bool hwTimestamping, bool includeDscp) {
         return false;
     }
 
+#ifdef PLATFORM_WINDOWS
+    // No ptp4l for Windows; AES67 has no PTP clock there.
+    WarningHolder::AddWarning(AES67::WARNING_ID_PTP, AES67::WARNING_PTP_SPAWN_FAILED);
+    return false;
+#else
     pid_t pid = fork();
     if (pid < 0) {
         LogErr(VB_MEDIAOUT, "AES67Manager: fork() failed for ptp4l: %s\n", FPPstrerror(errno));
@@ -1123,6 +1128,7 @@ bool AES67Manager::StartPtp4l(bool hwTimestamping, bool includeDscp) {
             includeDscp ? "" : ", DSCP disabled",
             m_config.ptpDomain, m_config.ptpRole.c_str());
     return true;
+#endif
 }
 
 bool AES67Manager::InitPTP() {
@@ -3661,8 +3667,12 @@ bool AES67Manager::CreateSendPipeline(const AES67Instance& inst) {
                         return GST_PAD_PROBE_REMOVE;
                     }
                     gst_task_set_leave_callback(task, [](GstTask*, GThread*, gpointer) {
+#ifndef PLATFORM_WINDOWS
                         struct sched_param param = {};
                         pthread_setschedparam(pthread_self(), SCHED_OTHER, &param);
+#else
+                        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+#endif
                     }, nullptr, nullptr);
                     gst_object_unref(task);
                     if (SetThreadRealtimePriority(AES67::SINK_RT_PRIORITY)) {

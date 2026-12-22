@@ -38,6 +38,7 @@
 #include "commands/Commands.h"
 
 #include "fpp.h"
+#include "SysSocket.h"
 
 int socket_fd;
 struct sockaddr_un server_address;
@@ -253,7 +254,7 @@ int main(int argc, char* argv[]) {
  *
  */
 void SetupDomainSocket(void) {
-    if ((socket_fd = socket(AF_UNIX, SOCK_DGRAM, 0)) < 0) {
+    if ((socket_fd = OpenSocket(AF_UNIX, SOCK_DGRAM, 0)) < 0) {
         perror("fpp client socket");
         return;
     }

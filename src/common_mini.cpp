@@ -22,7 +22,7 @@
 
 #if defined(__APPLE__)
 #include <copyfile.h>
-#else
+#elif !defined(PLATFORM_WINDOWS)
 #include <sys/sendfile.h>
 #endif
 
@@ -40,16 +40,18 @@
 #include <cstdint>
 #include <ctime>
 #include <ctype.h>
-#include <cxxabi.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <filesystem>
 #include <ifaddrs.h>
 #include <iomanip>
 #include <list>
 #include <map>
 #include <netdb.h>
+#ifndef PLATFORM_WINDOWS
 #include <pwd.h>
+#endif
 #include <random>
 #include <sstream>
 #include <stdio.h>
@@ -134,6 +136,9 @@ int FPPrand() {
 }
 
 bool GetUserIds(const std::string& username, uid_t* uid, gid_t* gid, std::string* homedir) {
+#ifdef PLATFORM_WINDOWS
+    return false; // files belong to whoever runs FPP
+#else
     long bufsize = sysconf(_SC_GETPW_R_SIZE_MAX);
     if (bufsize <= 0) {
         bufsize = 16384;
@@ -155,6 +160,7 @@ bool GetUserIds(const std::string& username, uid_t* uid, gid_t* gid, std::string
         *homedir = result->pw_dir;
     }
     return true;
+#endif
 }
 
 /*
@@ -176,6 +182,17 @@ int DirectoryExists(const std::string& Directory) {
 /*
  * Check if the specified file exists or not
  */
+bool IsAbsolutePath(const std::string& path) {
+    if (path.empty()) {
+        return false;
+    }
+#ifdef PLATFORM_WINDOWS
+    return path[0] == '/' || path[0] == '\\' || (path.size() > 1 && path[1] == ':');
+#else
+    return path[0] == '/';
+#endif
+}
+
 int FileExists(const char* File) {
     struct stat sts;
     if (stat(File, &sts) == -1) {
@@ -210,6 +227,38 @@ int Touch(const std::string& File) {
  * Get IP address on specified network interface
  */
 int GetInterfaceAddress(const char* interface, char* addr, char* mask, char* gw) {
+#ifdef PLATFORM_WINDOWS
+    if (addr) {
+        strcpy(addr, "127.0.0.1");
+    }
+    if (mask) {
+        strcpy(mask, "255.255.255.255");
+    }
+    if (gw) {
+        *gw = 0;
+    }
+    int rc = 1;
+    struct ifaddrs* all = nullptr;
+    if (getifaddrs(&all) == 0) {
+        for (struct ifaddrs* i = all; i; i = i->ifa_next) {
+            if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && strcmp(i->ifa_name, interface) == 0) {
+                if (addr) {
+                    inet_ntop(AF_INET, &((struct sockaddr_in*)i->ifa_addr)->sin_addr, addr, INET_ADDRSTRLEN);
+                }
+                if (mask) {
+                    inet_ntop(AF_INET, &((struct sockaddr_in*)i->ifa_netmask)->sin_addr, mask, INET_ADDRSTRLEN);
+                }
+                rc = 0;
+                break;
+            }
+        }
+        freeifaddrs(all);
+    }
+    if (gw) {
+        fpp_default_gateway(interface, gw, INET_ADDRSTRLEN);
+    }
+    return addr ? rc : 0;
+#else
     int fd;
     struct ifreq ifr;
 
@@ -272,6 +321,7 @@ int GetInterfaceAddress(const char* interface, char* addr, char* mask, char* gw)
     close(fd);
 
     return retVal;
+#endif
 }
 
 /*
@@ -376,7 +426,10 @@ std::string secondsToTime(int i) {
 // 0-2 in an fppd started without them (a "-d" restart closed them before its
 // exec), and CreateDaemon() then closed them, so nothing on that loop ran
 // again.
-__attribute__((constructor(101))) static void OpenStandardDescriptors() {
+#ifndef PLATFORM_WINDOWS
+__attribute__((constructor(101)))
+#endif
+static void OpenStandardDescriptors() {
     int fd;
     while ((fd = open("/dev/null", O_RDWR)) >= 0 && fd <= STDERR_FILENO) {
     }
@@ -384,6 +437,11 @@ __attribute__((constructor(101))) static void OpenStandardDescriptors() {
         close(fd);
     }
 }
+#ifdef PLATFORM_WINDOWS
+// With the C++ initializers, ahead of every other one.
+#pragma section(".CRT$XCB", read)
+__declspec(allocate(".CRT$XCB")) extern void (*const openStandardDescriptors)() = OpenStandardDescriptors;
+#endif
 
 // A descriptor CloseOpenFiles() and MarkOpenFilesCloseOnExec() act on: a
 // file, unix domain socket or similar, or a TCP/UDP socket.  Anything else is
@@ -412,12 +470,14 @@ static bool isOpenFileOrSocket(int fd) {
  * opened. daemonMode is kept for plugins that call this.
  */
 void CloseOpenFiles(int daemonMode) {
+#ifndef PLATFORM_WINDOWS // children inherit no files there
     int maxfd = sysconf(_SC_OPEN_MAX);
     for (int fd = 3; fd < maxfd; fd++) {
         if (isOpenFileOrSocket(fd)) {
             close(fd);
         }
     }
+#endif
 }
 
 /*
@@ -428,6 +488,7 @@ void CloseOpenFiles(int daemonMode) {
  * descriptor number then reused would take their writes.
  */
 void MarkOpenFilesCloseOnExec() {
+#ifndef PLATFORM_WINDOWS
     int maxfd = sysconf(_SC_OPEN_MAX);
     for (int fd = 3; fd < maxfd; fd++) {
         if (isOpenFileOrSocket(fd)) {
@@ -437,6 +498,7 @@ void MarkOpenFilesCloseOnExec() {
             }
         }
     }
+#endif
 }
 
 // Redirect our stdout (and everything we fork, which is why this dup2's the fd
@@ -466,6 +528,7 @@ void MarkOpenFilesCloseOnExec() {
 // returns false at EOF, and that unterminated line is what a process killed
 // mid-write leaves behind -- the output most worth having.
 void teeOutput(const std::string& log, const std::string& program, const std::string& facility, pid_t pid) {
+#ifndef PLATFORM_WINDOWS // for the boot services, which Windows has none of
     std::size_t slash = log.rfind('/');
     if (slash != std::string::npos && slash > 0) {
         // logs/ under the media dir, and the media dir itself: a first boot can
@@ -530,6 +593,7 @@ void teeOutput(const std::string& log, const std::string& program, const std::st
         close(consoleFd);
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
+#endif
 }
 
 int DateInRange(time_t when, int startDate, int endDate) {
@@ -748,6 +812,14 @@ bool PutFileContents(const std::string& filename, const std::string& str) {
     return ok;
 }
 bool CopyFileContents(const std::string& srcFile, const std::string& destFile) {
+#ifdef PLATFORM_WINDOWS
+    std::error_code ec;
+    bool copied = std::filesystem::copy_file(srcFile, destFile, std::filesystem::copy_options::overwrite_existing, ec);
+    if (!copied) {
+        fprintf(stderr, "ERROR: Unable to copy %s to %s: %s\n", srcFile.c_str(), destFile.c_str(), ec.message().c_str());
+    }
+    return copied;
+#else
     int input, output;
     if ((input = open(srcFile.c_str(), O_RDONLY)) == -1) {
         fprintf(stderr, "ERROR: Unable to open %s for reading.\n", srcFile.c_str());
@@ -775,6 +847,7 @@ bool CopyFileContents(const std::string& srcFile, const std::string& destFile) {
         fprintf(stderr, "ERROR: Unable to copy %s to %s.\n", srcFile.c_str(), destFile.c_str());
     }
     return ok;
+#endif
 }
 
 bool SetFilePerms(const std::string& filename, bool exBit) {
@@ -783,7 +856,7 @@ bool SetFilePerms(const std::string& filename, bool exBit) {
         mode |= S_IRWXU | S_IRWXG | S_IXOTH;
     }
     chmod(filename.c_str(), mode);
-#ifndef PLATFORM_OSX
+#ifdef __linux__
     uid_t uid;
     gid_t gid;
     if (GetUserIds("fpp", &uid, &gid)) {

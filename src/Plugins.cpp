@@ -53,6 +53,9 @@
 #include "EPollManager.h"
 #include "Timers.h"
 #include "Plugins.h"
+#ifdef PLATFORM_WINDOWS
+#include "win32/WinPlugins.h"
+#endif
 #include "SpawnProcess.h"
 #include "scripts.h"
 
@@ -821,6 +824,18 @@ FPPPlugins::Plugin* PluginManager::loadUserPlugin(const std::string& name, bool 
 }
 
 FPPPlugins::Plugin* PluginManager::loadSHLIBPlugin(const std::string& shlibName, const std::string& dirName) {
+#ifdef PLATFORM_WINDOWS
+    // FPP's own output plugins are part of fppd there: no library to load, no
+    // version that could differ, and nothing to unload.
+    if (CreatePluginFunction create = FindBuiltinPlugin(shlibName)) {
+        FPPPlugins::Plugin* builtin = create();
+        if (builtin) {
+            addPlugin(builtin);
+            mPluginDirNames[builtin] = dirName;
+        }
+        return builtin;
+    }
+#endif
     // If this path was loaded before and the file behind it has since been
     // replaced - an upgrade between an unloadPlugin() and a loadPlugin() - it
     // cannot simply be reopened. dlopen() matches an already-loaded object by

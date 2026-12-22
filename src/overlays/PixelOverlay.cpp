@@ -959,7 +959,7 @@ static void findFonts(const std::string& dir, std::map<std::string, std::string>
 
 void PixelOverlayManager::loadFonts() {
     if (!fontsLoaded) {
-#ifndef PLATFORM_OSX
+#ifdef __linux__
         findFonts("/usr/share/fonts/truetype/", fonts);
         findFonts("/usr/share/fonts/X11/Type1/", fonts);
         findFonts("/usr/local/share/fonts/", fonts);

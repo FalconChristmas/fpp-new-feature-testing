@@ -219,6 +219,12 @@ static double iffunc(double i, double v1, double v2) {
     return v1;
 }
 
+#ifdef _MSC_VER
+/* Its built-in versions of these have no address for the table below. */
+#pragma function(ceil)
+#pragma function(floor)
+#endif
+
 static const te_variable functions[] = {
     /* must be in alphabetical order */
     {"abs", fabs,     TE_FUNCTION1 | TE_FLAG_PURE, 0},

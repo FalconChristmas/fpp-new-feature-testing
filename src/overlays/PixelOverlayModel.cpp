@@ -23,6 +23,10 @@
 #include <sys/posix_shm.h>
 #else
 #include <limits.h>
+#include <climits>
+#ifndef NAME_MAX
+#define NAME_MAX 255
+#endif
 #define PSHMNAMLEN NAME_MAX
 #endif
 
@@ -1571,7 +1575,8 @@ void PixelOverlayModel::saveOverlayAsImage(std::string filename) {
         char timeStr[32];
 
         gettimeofday(&tv, nullptr);
-        localtime_r(&tv.tv_sec, &tm);
+        time_t now = tv.tv_sec;
+        localtime_r(&now, &tm);
 
         snprintf(timeStr, sizeof(timeStr),
                  "%4d%02d%02d_%02d%02d%02d",

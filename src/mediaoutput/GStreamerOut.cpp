@@ -1668,9 +1668,9 @@ std::string GStreamerOutput::PipeWireSinkNameForSlot(int slot) {
 // autoaudiosink so playback always works.  Result is cached; must be
 // called after gst_init().
 static const char* GetAlsaDirectSinkName() {
-#ifdef PLATFORM_OSX
-    // No ALSA on macOS; autoaudiosink picks osxaudiosink (the default output
-    // device), and there is no slow pulsesink probe to avoid.
+#if defined(PLATFORM_OSX) || defined(PLATFORM_WINDOWS)
+    // No ALSA; autoaudiosink picks osxaudiosink or wasapi2sink (the default
+    // output device), and there is no slow pulsesink probe to avoid.
     return "autoaudiosink";
 #endif
     static const char* cached = nullptr;
@@ -3098,7 +3098,7 @@ int GStreamerOutput::Start(int msTime) {
                 m_pipeline = nullptr;
                 return 0;
             }
-#ifndef PLATFORM_OSX
+#ifdef __linux__
             // A persistent consumer on this connector (a camera group) stands
             // aside until the video is over.  Then a lease on the connector,
             // so the KMS framebuffer outputs on the card keep their DRM
