@@ -308,6 +308,21 @@ fpp_program(fpp
 )
 target_link_libraries(fpp jsoncpp curl)
 
+# The web pages get a sequence's details from it.
+fpp_program(fsequtils
+    fppversion.c
+    common.cpp
+    common_mini.cpp
+    fseq/FSEQFile.cpp
+    fseq/FSEQUtils.cpp
+    log.cpp
+    Warnings.cpp
+    win32/WinAudio.cpp
+    win32/WinPosix.cpp
+    win32/WinSerial.cpp
+)
+target_link_libraries(fsequtils jsoncpp curl zstd z)
+
 # Started by fppd, to report it if it crashes.  Nothing of fppd's in it.
 fpp_program(fpp-crashreport
     win32/WinCrashReport.cpp

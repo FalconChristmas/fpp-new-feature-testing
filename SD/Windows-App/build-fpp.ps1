@@ -1,4 +1,4 @@
-# Builds FPP for Windows (x64): src\fppd.exe, src\fpp.exe,
+# Builds FPP for Windows (x64): src\fppd.exe, src\fpp.exe, src\fsequtils.exe,
 # src\fpp-frontdoor.exe and src\fpp-crashreport.exe.
 #
 #   powershell -ExecutionPolicy Bypass -File SD\Windows-App\build-fpp.ps1 [-Clean] [-Deps FOLDER]
