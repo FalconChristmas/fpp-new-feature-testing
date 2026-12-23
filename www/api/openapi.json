@@ -4346,7 +4346,7 @@
           "models"
         ],
         "summary": "models",
-        "description": "Replace the overlay model definitions (writes config/model-overlays.json) and flag fppd for restart.",
+        "description": "Replace the overlay model definitions (writes config/model-overlays.json) and load them. Changed and new models are live when it answers; fppd is flagged for restart only when autoCreate changed.",
         "responses": {
           "200": {
             "description": "Model overlay configuration saved."
@@ -6663,6 +6663,12 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "Playlist does not exist"
+          },
+          "500": {
+            "description": "Playlist could not be deleted"
           }
         }
       },
@@ -10055,6 +10061,19 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "FPP runs as a desktop app (macOS, Windows)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "status": "Not available: FPP is running on a desktop computer"
+                }
+              }
+            }
           }
         }
       },
@@ -10074,6 +10093,19 @@
                 },
                 "example": {
                   "status": "OK"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FPP runs as a desktop app (macOS, Windows)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "status": "Not available: FPP is running on a desktop computer"
                 }
               }
             }
@@ -10140,6 +10172,19 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "FPP runs as a desktop app (macOS, Windows)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "status": "Not available: FPP is running on a desktop computer"
+                }
+              }
+            }
           }
         }
       },
@@ -10159,6 +10204,19 @@
                 },
                 "example": {
                   "status": "OK"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FPP runs as a desktop app (macOS, Windows)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "status": "Not available: FPP is running on a desktop computer"
                 }
               }
             }

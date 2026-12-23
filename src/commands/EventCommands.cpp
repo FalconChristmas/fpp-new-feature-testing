@@ -395,8 +395,8 @@ RebootCommand::RebootCommand() :
     args.push_back(CommandArg("confirm", "bool", "Confirm System Reboot"));
 }
 std::unique_ptr<Command::Result> RebootCommand::run(const std::vector<std::string>& args) {
-#ifdef PLATFORM_OSX
-    return std::make_unique<Command::ErrorResult>(" Reboot is not supported on this platform (macOS).");
+#if defined(PLATFORM_OSX) || defined(PLATFORM_WINDOWS)
+    return std::make_unique<Command::ErrorResult>(" Reboot is not supported on this platform: it is the user's own computer.");
 #endif
     if (FileExists("/etc/fpp/container")) {
         return std::make_unique<Command::ErrorResult>(" Reboot is not supported when running in a container.");
@@ -416,8 +416,8 @@ ShutdownCommand::ShutdownCommand() :
     args.push_back(CommandArg("confirm", "bool", "Confirm System Shutdown"));
 }
 std::unique_ptr<Command::Result> ShutdownCommand::run(const std::vector<std::string>& args) {
-#ifdef PLATFORM_OSX
-    return std::make_unique<Command::ErrorResult>(" Shutdown is not supported on this platform (macOS).");
+#if defined(PLATFORM_OSX) || defined(PLATFORM_WINDOWS)
+    return std::make_unique<Command::ErrorResult>(" Shutdown is not supported on this platform: it is the user's own computer.");
 #endif
     if (FileExists("/etc/fpp/container")) {
         return std::make_unique<Command::ErrorResult>(" Shutdown is not supported when running in a container.");

@@ -14,11 +14,19 @@ require_once '../commandsocket.php';
  * ```json
  * {"status": "OK"}
  * ```
+ * @response 403 FPP runs as a desktop app (macOS, Windows)
+ * ```json
+ * {"status": "Not available: FPP is running on a desktop computer"}
+ * ```
  */
 function RebootDevice()
 {
     global $settings;
     global $SUDO;
+
+    if (PlatformIsDesktopOS()) {
+        return RefuseOnDesktop();
+    }
 
     if (file_exists("/etc/fpp/container")) {
         // apache is container's long-running process, send it a SIGTERM
@@ -32,6 +40,17 @@ function RebootDevice()
 }
 
 /**
+ * The answer to a reboot or shutdown request where FPP is an app on the user's
+ * own computer. The UI has no buttons for them there, but another player, MQTT
+ * or a script can still ask.
+ */
+function RefuseOnDesktop()
+{
+    http_response_code(403);
+    return json(array("status" => "Not available: FPP is running on a desktop computer"));
+}
+
+/**
  * Shutdown the operating system
  *
  * Executes a clean shutdown of the operating system.
@@ -42,10 +61,18 @@ function RebootDevice()
  * ```json
  * {"status": "OK"}
  * ```
+ * @response 403 FPP runs as a desktop app (macOS, Windows)
+ * ```json
+ * {"status": "Not available: FPP is running on a desktop computer"}
+ * ```
  */
 function SystemShutdownOS()
 {
     global $SUDO;
+
+    if (PlatformIsDesktopOS()) {
+        return RefuseOnDesktop();
+    }
 
     if (file_exists("/etc/fpp/container")) {
         // apache is container's long-running process, send it a SIGTERM
