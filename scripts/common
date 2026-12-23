@@ -617,7 +617,9 @@ setSetting() {
             fi
         fi
         echo "${SETTING} = \"${VALUE}\"" >> "${CFGFILE}"
-        if [ "${FPPPLATFORM}" != "MacOS" ]; then
+        # Strays left by a power loss.  Not with busybox's sed (Windows), to which
+        # \x0 is the text "x0": it took that out of every setting's value.
+        if [ "${FPPPLATFORM}" != "MacOS" ] && [ "${FPPPLATFORM}" != "Windows" ]; then
             sed -i 's/\x0//g' "${CFGFILE}"
         fi
         if [ -f "/usr/bin/flock" ]; then
