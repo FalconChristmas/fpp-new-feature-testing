@@ -991,6 +991,11 @@ int getifaddrs(struct ifaddrs** out) {
     };
     ifaddrs** tail = out;
     for (auto* a = (IP_ADAPTER_ADDRESSES*)buf.data(); a; a = a->Next) {
+        if (a->OperStatus != IfOperStatusUp) {
+            // Unplugged: Windows gives it a 169.254 address that nothing can
+            // be sent from.  Elsewhere such an interface has no address.
+            continue;
+        }
         for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
             Entry* e = (Entry*)calloc(1, sizeof(Entry));
             if (!e) {
@@ -1001,10 +1006,7 @@ int getifaddrs(struct ifaddrs** out) {
             }
             strncpy(e->name, narrow(a->FriendlyName).c_str(), IFNAMSIZ - 1);
             e->ifa.ifa_name = e->name;
-            e->ifa.ifa_flags = IFF_MULTICAST;
-            if (a->OperStatus == IfOperStatusUp) {
-                e->ifa.ifa_flags |= IFF_UP | IFF_RUNNING;
-            }
+            e->ifa.ifa_flags = IFF_MULTICAST | IFF_UP | IFF_RUNNING;
             if (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
                 e->ifa.ifa_flags |= IFF_LOOPBACK;
             } else {
