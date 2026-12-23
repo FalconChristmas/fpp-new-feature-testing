@@ -4956,7 +4956,7 @@ function getSystemUUIDSource()
     // one of them on purpose -- see the note above.
     $valid = array(
         "setting", "cpuinfo", "device-tree", "board-eeprom", "dmidecode",
-        "machine-id", "generated", "container", "ioreg", "none",
+        "machine-id", "generated", "container", "ioreg", "machineguid", "none",
     );
     static $memo = null;
     if ($memo !== null) {
