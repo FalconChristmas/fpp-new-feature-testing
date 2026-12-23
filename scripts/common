@@ -125,7 +125,13 @@ if [ "${FPPPLATFORM}" != "MacOS" ] && [ "${FPPPLATFORM}" != "Windows" ]; then
         OSVER="debian_${VERSION_ID}"
     fi
 else
-    SOURCE_VERSION=$(cd "${FPPDIR}" ; git describe --dirty || git describe "${FPPDIR}" || echo Unknown)
+    if [ -e "${FPPDIR}/.git" ]; then
+        SOURCE_VERSION=$(cd "${FPPDIR}" ; git describe --dirty || git describe "${FPPDIR}" || echo Unknown)
+    else
+        # No repository (the desktop apps): the version the build recorded.
+        SOURCE_VERSION=$(sed -n '/function getFPPVersion()/{n;s/.*"\(.*\)".*/\1/p;q;}' "${FPPDIR}/www/fppversion.php" 2>/dev/null)
+        SOURCE_VERSION=${SOURCE_VERSION:-Unknown}
+    fi
     MAJOR_VERSION=$(echo ${SOURCE_VERSION} | cut -f1 -d\.)
     MINOR_VERSION=$(echo ${SOURCE_VERSION} | cut -f1 -d- | cut -f2 -d\.)
     if [ "$MINOR_VERSION" = "x" ]; then

@@ -1098,6 +1098,13 @@ int main(int argc, char** argv) {
         if (!listenGiven) {
             cfg.listen = "0.0.0.0";
         }
+        // The UI is announced (FPP.app opens the browser on that line) and the
+        // port opened only once the PHP just started answers: else the first
+        // pages are a bare 503, which a first launch of a new copy, slowed by
+        // macOS checking each new program, made last seconds.
+        if (!phpGiven && !waitUntilAccepting(cfg.php, 30000)) {
+            fprintf(stderr, "fpp-frontdoor: desktop: PHP at %s is not answering after 30 s; starting anyway\n", cfg.php.describe().c_str());
+        }
         fprintf(stderr, "fpp-frontdoor: desktop: FPP in %s, media in %s\n", setup.tree.c_str(), setup.media.c_str());
         fprintf(stderr, "fpp-frontdoor: desktop: the UI is at http://localhost%s/%s%s\n",
                 cfg.port == 80 ? "" : (":" + std::to_string(cfg.port)).c_str(),

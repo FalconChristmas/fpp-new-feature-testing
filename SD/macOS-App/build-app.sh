@@ -44,6 +44,9 @@ while [ $# -gt 0 ]; do
         *) echo "usage: $0 [-o OUTDIR] [--sign IDENTITY | --adhoc] [--no-notarize] [--deps DEPS|-]" >&2; exit 2 ;;
     esac
 done
+# Absolute and with no links in it: the link check compares realpath's
+# answers (physical, absolute) against the app's own path.
+mkdir -p "$OUT" && OUT="$(cd "$OUT" && pwd -P)" || exit 1
 
 . "$HERE/signing.sh"
 signing_setup "$ADHOC" "$SIGN"

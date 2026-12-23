@@ -31,6 +31,7 @@
 #include <cstring>
 #include <ctime>
 #include <mutex>
+#include <thread>
 #include <vector>
 #include <sys/time.h>
 
@@ -770,6 +771,21 @@ void relayCgi(const std::string& program, const Timeouts& t, const HeaderList& e
         return;
     }
     relay.end();
+}
+
+bool waitUntilAccepting(const Endpoint& ep, int totalMs) {
+    auto deadline = Clock::now() + std::chrono::milliseconds(totalMs);
+    while (true) {
+        int fd = connectTo(ep, 1000);
+        if (fd >= 0) {
+            ::close(fd);
+            return true;
+        }
+        if (Clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
 }
 
 } // namespace frontdoor

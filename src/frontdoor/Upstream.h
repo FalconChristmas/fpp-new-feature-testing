@@ -29,6 +29,10 @@ struct Endpoint {
     std::string describe() const;
 };
 
+// Whether ep accepts a connection within totalMs, trying every 50 ms: for a
+// helper just started, which takes a moment to listen.
+bool waitUntilAccepting(const Endpoint& ep, int totalMs);
+
 // How long to wait: to connect, and for each read of the answer (between
 // packets, as Apache's proxy timeout is).
 struct Timeouts {
