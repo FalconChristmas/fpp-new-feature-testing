@@ -10,7 +10,7 @@
 // CommandArg list returned by /api/overlays/effects?full=true.
 ?>
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en"<?php if (isset($_GET['framed'])) echo ' class="framed"'; ?>>
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, viewport-fit=cover">
 <meta charset="utf-8">
@@ -138,6 +138,18 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
 .empty{text-align:center;padding:24px 10px;color:var(--c-8);}
 
 @media (max-width:380px){body{font-size:15px;}.csl button{width:50px;}}
+
+/* ?framed=1: Display Testing shows this page in a frame it keeps as tall as
+   the content, so only that page scrolls.  Nothing here may depend on the
+   frame's height (vh, 100%, fixed bars), or the two would chase each other. */
+.framed,.framed body{height:auto;overflow:hidden;}
+/* overscroll-behavior: let the mouse wheel through to the page around the frame */
+.framed body{overscroll-behavior:auto;}
+.framed .tab.top,.framed .tab.bot{position:static;}
+.framed .tab.bot{border-top:0;border-bottom:1px solid var(--c-3);}
+.framed .tab.bot button.active{border-top:0;border-bottom:2px solid var(--c-acc);}
+.framed .container{padding:8px 14px 16px;}
+.framed .list{max-height:360px;}
 </style>
 </head>
 <body>
@@ -260,9 +272,9 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
     <div id="runningBlock" class="empty">None</div>
     <div class="label">Links</div>
     <div class="row" style="flex-direction:column;align-items:stretch;gap:6px;">
-      <a class="btn" href="/pixeloverlaymodels.php">Configure overlay models</a>
-      <a class="btn" href="/effects.php">Sequence effects (legacy)</a>
-      <a class="btn" href="/">Full FPP UI</a>
+      <a class="btn" href="../pixeloverlaymodels.php" target="_top">Configure overlay models</a>
+      <a class="btn" href="../effects.php" target="_top">Sequence effects (legacy)</a>
+      <a class="btn" href="../" target="_top">Full FPP UI</a>
     </div>
   </div>
 </div>
@@ -279,6 +291,9 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
 (function(){
   const $ = s => document.querySelector(s);
   const $$ = s => document.querySelectorAll(s);
+
+  // URLs are relative to /wled/, never "/api/...": through /proxy/<host>/ a
+  // root URL reaches the player in between, not the one this page came from.
 
   // ---------- shared client state ----------
   // colors is a sparse-but-extensible array — index N corresponds to
@@ -348,6 +363,10 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
     el.textContent = msg;
     el.style.background = isErr ? 'rgba(204,51,34,.95)' : 'rgba(0,0,0,.85)';
     el.classList.add('show');
+    // In a frame as tall as its content, the top may be scrolled out of view.
+    if (window.frameElement && document.documentElement.classList.contains('framed')) {
+      el.style.top = Math.max(68, 80 - window.frameElement.getBoundingClientRect().top) + 'px';
+    }
     clearTimeout(toast._t);
     toast._t = setTimeout(()=>el.classList.remove('show'), 1800);
   }
@@ -374,7 +393,8 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
   function buildPicker(){
     // iro.js exposes the constructor as iro.ColorPicker
     colorPicker = new iro.ColorPicker('#picker', {
-      width: Math.min(260, window.innerWidth - 60),
+      // innerWidth is 0 in a frame whose tab is already hidden.
+      width: Math.min(260, (window.innerWidth || 320) - 60),
       color: '#' + rgbToHex(state.colors[0]),
       borderWidth: 2,
       borderColor: '#444',
@@ -480,7 +500,7 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
 
   // ---------- API helpers ----------
   async function runCommand(cmdName, args){
-    return await fetchJSON('/api/command', {
+    return await fetchJSON('../api/command', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
@@ -494,7 +514,7 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
 
   // ---------- models ----------
   async function loadModels(){
-    state.models = await fetchJSON('/api/overlays/models');
+    state.models = await fetchJSON('../api/overlays/models');
     const opts = state.models.length
       ? state.models.map(m => {
           const n = m.Name || m.name;
@@ -527,7 +547,7 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
 
   // ---------- effects ----------
   async function loadEffects(){
-    state.effects = await fetchJSON('/api/overlays/effects?full=true');
+    state.effects = await fetchJSON('../api/overlays/effects?full=true');
 
     // Pull the palette catalog from any effect that has one (they all share the same list).
     for (const e of state.effects){
@@ -739,11 +759,13 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
     } catch(e){ toast('Failed to start effect', true); }
   }
 
+  // 'Enabled' here means "turn the model off when done". With 'Disabled' it
+  // stays on, blank, and covers the sequence.
   async function stopEffect(){
     if (!state.selectedModel) return;
     try {
       await runCommand('Overlay Model Effect',
-        [state.selectedModel, 'Disabled', 'Stop Effects']);
+        [state.selectedModel, 'Enabled', 'Stop Effects']);
       toast('Stopped');
       setTimeout(refresh, 350);
     } catch(e){ toast('Failed to stop', true); }
@@ -759,7 +781,7 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
       runEffect();
     } else {
       try {
-        await fetch('/api/overlays/model/' + encodeURIComponent(state.selectedModel) + '/state',
+        await fetch('../api/overlays/model/' + encodeURIComponent(state.selectedModel) + '/state',
           {method:'PUT', headers:{'Content-Type':'application/json'},
            body: JSON.stringify({State: 1})});
         toast('Enabled');
@@ -772,10 +794,10 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
     if (!state.selectedModel) return toast('Pick a model', true);
     const c = state.colors[0];
     try {
-      await fetch('/api/overlays/model/' + encodeURIComponent(state.selectedModel) + '/state',
+      await fetch('../api/overlays/model/' + encodeURIComponent(state.selectedModel) + '/state',
         {method:'PUT', headers:{'Content-Type':'application/json'},
          body: JSON.stringify({State: 1})});
-      await fetch('/api/overlays/model/' + encodeURIComponent(state.selectedModel) + '/fill',
+      await fetch('../api/overlays/model/' + encodeURIComponent(state.selectedModel) + '/fill',
         {method:'PUT', headers:{'Content-Type':'application/json'},
          body: JSON.stringify({RGB: [c.r, c.g, c.b]})});
       toast('Filled');
@@ -786,17 +808,20 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
   async function clearModel(){
     if (!state.selectedModel) return;
     try {
-      await fetch('/api/overlays/model/' + encodeURIComponent(state.selectedModel) + '/clear');
+      // /clear would leave the model on and blank. This turns it off too.
+      await runCommand('Overlay Model Effect',
+        [state.selectedModel, 'Enabled', 'Stop Effects']);
       toast('Cleared');
       setTimeout(refresh, 250);
     } catch(e){ toast('Clear failed', true); }
   }
 
   async function refresh(){
+    if (!document.body.offsetHeight) return; // in a frame on a hidden tab
     try {
-      state.models = await fetchJSON('/api/overlays/models');
+      state.models = await fetchJSON('../api/overlays/models');
       updateModelSummary();
-      const r = await fetchJSON('/api/overlays/running');
+      const r = await fetchJSON('../api/overlays/running');
       const block = $('#runningBlock');
       if (!r.length) {
         block.className = 'empty';
@@ -814,7 +839,7 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
           btn.className = 'btn danger';
           btn.textContent = 'Stop';
           btn.addEventListener('click', async () => {
-            await runCommand('Overlay Model Effect', [name, 'Disabled', 'Stop Effects']);
+            await runCommand('Overlay Model Effect', [name, 'Enabled', 'Stop Effects']);
             setTimeout(refresh, 250);
           });
           div.appendChild(btn);
@@ -826,7 +851,7 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
 
   async function loadInfo(){
     try {
-      const i = await fetchJSON('/json/info');
+      const i = await fetchJSON('../json/info');
       const block = $('#infoBlock');
       block.className = '';
       block.innerHTML =
@@ -871,18 +896,39 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
   // left untouched on save (we round-trip the full file).
   let presetCache = { commands: [] };
 
+  // Save and delete write the whole file back, so a failed read must never
+  // pass for an empty one: only a 404 means there are no presets yet.
+  async function readPresets(){
+    const r = await fetch('../api/configfile/commandPresets.json', { cache: 'no-cache' });
+    if (r.status === 404) return { commands: [] };
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    if (!d || typeof d !== 'object') throw new Error('unexpected contents');
+    // Not set on d itself: saved as [], it would drop the property again.
+    return { ...d, commands: Array.isArray(d.commands) ? d.commands : [] };
+  }
+
+  // Re-reads the file, applies change() to its commands and saves it.
+  async function updatePresets(change){
+    const d = await readPresets();
+    d.commands = change(d.commands);
+    const r = await fetchJSON('../api/configfile/commandPresets.json', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(d, null, 2),
+    });
+    if (!r || r.Status !== 'OK') throw new Error('not saved');
+    presetCache = d;
+    renderPresets();
+  }
+
   async function loadPresets(){
     try {
-      // Always ask the server: save round-trips this whole file, so a stale
-      // cached copy here would overwrite presets added since.
-      presetCache = await fetchJSON('/api/configfile/commandPresets.json', { cache: 'no-cache' });
-      if (!presetCache || typeof presetCache !== 'object' || !Array.isArray(presetCache.commands)) {
-        presetCache = { commands: [] };
-      }
+      presetCache = await readPresets();
+      renderPresets();
     } catch(e){
-      presetCache = { commands: [] };
+      $('#presetList').innerHTML = '<div class="empty">Could not read the presets.</div>';
     }
-    renderPresets();
   }
 
   function renderPresets(){
@@ -997,27 +1043,16 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
 
     // Replace by name if it exists, otherwise append. Other-command
     // presets are passed through untouched.
-    const existing = presetCache.commands.findIndex(
-      p => p.command === 'Overlay Model Effect' && p.name === name);
-    if (existing >= 0) {
-      presetCache.commands[existing] = newPreset;
-    } else {
-      presetCache.commands.push(newPreset);
-    }
-
     try {
-      const r = await fetchJSON('/api/configfile/commandPresets.json', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(presetCache, null, 2),
+      await updatePresets(list => {
+        const existing = list.findIndex(
+          p => p.command === 'Overlay Model Effect' && p.name === name);
+        if (existing >= 0) list[existing] = newPreset;
+        else list.push(newPreset);
+        return list;
       });
-      if (r && r.Status === 'OK') {
-        toast('Saved: ' + name);
-        $('#presetName').value = '';
-        renderPresets();
-      } else {
-        toast('Save failed', true);
-      }
+      toast('Saved: ' + name);
+      $('#presetName').value = '';
     } catch(e) {
       toast('Save failed', true);
     }
@@ -1025,16 +1060,10 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
 
   async function deletePreset(name){
     if (!confirm('Delete preset "' + name + '"?')) return;
-    presetCache.commands = presetCache.commands.filter(
-      p => !(p.command === 'Overlay Model Effect' && p.name === name));
     try {
-      await fetchJSON('/api/configfile/commandPresets.json', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(presetCache, null, 2),
-      });
+      await updatePresets(list => list.filter(
+        p => !(p.command === 'Overlay Model Effect' && p.name === name)));
       toast('Deleted: ' + name);
-      renderPresets();
     } catch(e) {
       toast('Delete failed', true);
     }
@@ -1042,6 +1071,8 @@ select{appearance:none;-webkit-appearance:none;background-image:linear-gradient(
 
   // ---------- wire up ----------
   document.addEventListener('DOMContentLoaded', () => {
+    // Framed, the tab buttons are at the top: move them, so the Tab key agrees.
+    if (document.documentElement.classList.contains('framed')) $('.tab.top').after($('.tab.bot'));
     $$('.tablink').forEach(b => b.addEventListener('click', () => {
       $$('.tablink').forEach(x => x.classList.remove('active'));
       $$('.tabcontent').forEach(x => x.classList.remove('active'));
