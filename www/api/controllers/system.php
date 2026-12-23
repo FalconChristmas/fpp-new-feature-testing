@@ -14,9 +14,9 @@ require_once '../commandsocket.php';
  * ```json
  * {"status": "OK"}
  * ```
- * @response 403 FPP runs as a desktop app (macOS, Windows)
+ * @response 400 FPP runs as a desktop app (macOS, Windows)
  * ```json
- * {"status": "Not available: FPP is running on a desktop computer"}
+ * {"status": "ERROR", "message": "Not available: FPP is running on a desktop computer"}
  * ```
  */
 function RebootDevice()
@@ -46,8 +46,8 @@ function RebootDevice()
  */
 function RefuseOnDesktop()
 {
-    http_response_code(403);
-    return json(array("status" => "Not available: FPP is running on a desktop computer"));
+    http_response_code(400);
+    return json(array("status" => "ERROR", "message" => "Not available: FPP is running on a desktop computer"));
 }
 
 /**
@@ -61,9 +61,9 @@ function RefuseOnDesktop()
  * ```json
  * {"status": "OK"}
  * ```
- * @response 403 FPP runs as a desktop app (macOS, Windows)
+ * @response 400 FPP runs as a desktop app (macOS, Windows)
  * ```json
- * {"status": "Not available: FPP is running on a desktop computer"}
+ * {"status": "ERROR", "message": "Not available: FPP is running on a desktop computer"}
  * ```
  */
 function SystemShutdownOS()
