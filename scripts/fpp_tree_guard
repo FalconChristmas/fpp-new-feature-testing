@@ -40,6 +40,11 @@ _fppTreeGit() {
     fi
 }
 
+# No arrays or <<< in this file: on Windows it is read by busybox's sh, where
+# either one stops the script that sources it (installing any plugin).
+FPP_TREE_NL='
+'
+
 # Tab-separated "<content hash><x if executable>\t<path>" for every modified
 # tracked file, sorted. A deleted file hashes as "deleted". The executable flag
 # is in the hash so a chmod-only change is noticed too.
@@ -119,15 +124,19 @@ fppTreeGuardEnd() {
     fi
     [ -z "${changed}" ] && return 0
 
-    local files=()
-    while IFS= read -r f; do files+=("${f}"); done <<< "${changed}"
-    patch=$(_fppTreeSavePatch "${plugin}-${op}" "${files[@]}")
+    local ifs="${IFS}"
+    set -f
+    IFS="${FPP_TREE_NL}"
+    set -- ${changed} # one argument per file
+    IFS="${ifs}"
+    set +f
+    patch=$(_fppTreeSavePatch "${plugin}-${op}" "$@")
 
     echo ""
     echo "======================================================================="
     echo "WARNING: plugin ${plugin} modified files inside the FPP installation"
     echo "(${FPPDIR}) while running its ${op} script:"
-    for f in "${files[@]}"; do echo "    ${f}"; done
+    for f in "$@"; do echo "    ${f}"; done
     echo ""
     echo "Plugins must not edit FPP's own files. It breaks FPP updates and makes"
     echo "crash reports describe code that is not what FPP shipped. FPP will set"
@@ -135,35 +144,39 @@ fppTreeGuardEnd() {
     echo "Please report this to the author of ${plugin}."
     [ -n "${patch}" ] && echo "A copy of the changes is in ${patch}"
     echo "======================================================================="
-    _fppTreeRecord "${op}" "${plugin}" "${files[@]}"
-    _fppTreeAddPending "${plugin}" "${files[@]}"
+    _fppTreeRecord "${op}" "${plugin}" "$@"
+    _fppTreeAddPending "${plugin}" "$@"
     return 0
 }
 
 # Move local edits to tracked FPP files out of the way of an update.
 fppTreeStashLocalChanges() {
-    local changed f files=() patch plugin who ts msg
+    local changed f patch plugin who ts msg ifs="${IFS}"
     changed=$(_fppTreeGit diff --name-only --ignore-submodules=all HEAD 2>/dev/null)
     if [ -z "${changed}" ]; then
         rm -f "${FPP_TREE_PENDING}"   # nothing left to warn about
         return 0
     fi
-    while IFS= read -r f; do files+=("${f}"); done <<< "${changed}"
+    set -f
+    IFS="${FPP_TREE_NL}"
+    set -- ${changed} # one argument per file
+    IFS="${ifs}"
+    set +f
 
     echo "Local modifications to FPP's own files would block the update:"
-    for f in "${files[@]}"; do
+    for f in "$@"; do
         who=$(_fppTreeLastToucher "${f}")
         echo "    ${f}${who:+   (last changed by plugin ${who})}"
     done
 
-    patch=$(_fppTreeSavePatch "update-stash" "${files[@]}")
+    patch=$(_fppTreeSavePatch "update-stash" "$@")
     ts=$(date '+%Y-%m-%d %H:%M:%S')
     msg="fpp auto-stash before update ${ts}"
-    if _fppTreeGit -c user.name=FPP -c user.email=fpp@localhost stash push -m "${msg}" -- "${files[@]}" >/dev/null 2>&1; then
+    if _fppTreeGit -c user.name=FPP -c user.email=fpp@localhost stash push -m "${msg}" -- "$@" >/dev/null 2>&1; then
         echo "These changes were set aside, not applied by the update."
         [ -n "${patch}" ] && echo "    Patch : ${patch}"
         echo "    Stash : git -C ${FPPDIR} stash list   (\"${msg}\")"
-        _fppTreeRecord "update-stash" "-" "${files[@]}"
+        _fppTreeRecord "update-stash" "-" "$@"
         rm -f "${FPP_TREE_PENDING}"
     else
         echo "WARNING: could not set the changes aside; the update may fail."

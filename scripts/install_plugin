@@ -101,6 +101,13 @@ echo "Installing plugin $1"
 case "$1" in ""|"."|".."|*[!A-Za-z0-9_.-]*|*..*) echo "Invalid plugin name: $1"; exit 1 ;; esac
 case "$3" in ""|-*|*..*|*[!A-Za-z0-9_./-]*) echo "Invalid branch: $3"; exit 1 ;; esac
 cd "${PLUGINDIR}" || exit 1
+
+if ! command -v git > /dev/null 2>&1; then
+	echo "Git is not installed on this computer, and FPP installs plugins with it."
+	[ "${FPPPLATFORM}" != "Windows" ] || echo "Install Git for Windows (https://git-scm.com), restart FPP, and install the plugin again."
+	exit 1
+fi
+
 # NOTE: `--branch="$3"` (= form) so a branch starting with `-` is a value, not
 # an option; `--` ends option parsing so URL/target can't inject options either.
 $SUDO git clone --single-branch --branch="$3" -- "$2" "$1"
@@ -144,7 +151,7 @@ then
 fi
 
 
-if [ "${FPPPLATFORM}" != "MacOS" ]; then
+if [ "${FPPPLATFORM}" != "MacOS" ] && [ "${FPPPLATFORM}" != "Windows" ]; then
     $SUDO chown -R fpp:fpp "$1"
 fi
 
