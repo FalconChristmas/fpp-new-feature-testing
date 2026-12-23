@@ -107,8 +107,8 @@ PrintItemFoot() {
 HC_FPPD() {
     PrintItemHead "FPPD is running"
 
-    PID=$(pgrep -xo fppd)
-    if [ ! -f "${FPPDIR}/src/fppd" ]
+    PID=$(fppdPID)
+    if [ ! -f "${FPPDIR}/src/fppd${EXE_SUFFIX}" ]
     then
         STATUS=0
         STATUSSTR="FPPD executable is missing. Rebuild required."
@@ -189,7 +189,7 @@ HC_HostName() {
 }
 
 HC_CheckGateways() {
-    GW=$(netstat -rn | grep "^0\.0\.0\.0" | uniq | wc -l)
+    GW=$(defaultGateways | uniq | grep -c .)
 
     PrintItemHead "Gateway Check"
 
@@ -206,14 +206,13 @@ HC_CheckGateways() {
 
 
 HC_PingGateway() {
-    GW=$(netstat -rn | grep "^0\.0\.0\.0" | head -1 | awk '{print $2}')
+    GW=$(defaultGateways | head -n 1)
 
     PrintItemHead "Default Gateway (${GW})"
 
     if [ "x${GW}" != "x" ]
     then
-        ping -c 1 -q -W 2 ${GW} > /dev/null 2>&1
-        if [ $? -eq 0 ]
+        if pingOnce "${GW}"
         then
             STATUS=1
             STATUSSTR="Ping default gateway (${GW}) was successful"
@@ -237,7 +236,7 @@ HC_Internet() {
 
     # Loop through the IPs and try to ping
     for ip in 1.1.1.1 8.8.8.8 9.9.9.9; do
-        if ping -c 1 -q -W 2 "$ip" > /dev/null 2>&1; then
+        if pingOnce "$ip"; then
             rc=0
             break
         fi
@@ -258,8 +257,7 @@ HC_Internet() {
 HC_DNS() {
     PrintItemHead "External DNS"
 
-    OUT=$(getent hosts github.com 2>&1)
-    if [ "x${OUT}" = "x" ]
+    if ! nameResolves github.com
     then
         STATUS=0
         STATUSSTR="Unable to query github.com via DNS"
@@ -276,6 +274,15 @@ HC_NTPOffset() {
 
     STATUS=1
     STATUSSTR="Your time is accurate"
+
+    if [ "${FPPPLATFORM}" = "Windows" ] || [ "${FPPPLATFORM}" = "MacOS" ]; then
+        case "$(desktopTimeSync)" in
+            unsynchronized) STATUS=2; STATUSSTR="This computer's clock has not been synchronized" ;;
+            stopped) STATUS=2; STATUSSTR="This computer's time service is not running" ;;
+        esac
+        PrintItemFoot
+        return
+    fi
 
     ntp_synced=$(timedatectl show --property=NTPSynchronized --value 2>/dev/null)
 
@@ -334,7 +341,7 @@ HC_DateTime() {
 HC_RootDisk() {
     PrintItemHead "Root filesystem free space"
 
-    USED=$(df -k / | grep -v Filesystem | awk '{print $5}' | sed -e "s/%//")
+    USED=$(diskUsedPercent /)
     if [ ${USED} -lt 95 ]
     then
         STATUS=1
@@ -348,22 +355,21 @@ HC_RootDisk() {
 }
 
 HC_MediaDisk() {
-    FSTAB=$(mount | grep "/home/fpp/media")
-    if [ "x${FSTAB}" = "x" ]
-    then
-        return
-    fi
+    mediaIsSeparateDisk || return
 
-    PrintItemHead "/home/fpp/media free space"
+    local NAME="${MEDIADISKDIR}"
+    [ -z "${FPP_DESKTOP:-}" ] || NAME="Media folder" # a long path in the user's home
 
-    USED=$(df -k /home/fpp/media | grep -v Filesystem | awk '{print $5}' | sed -e "s/%//")
+    PrintItemHead "${NAME} free space"
+
+    USED=$(diskUsedPercent "${MEDIADISKDIR}")
     if [ ${USED} -lt 95 ]
     then
         STATUS=1
-        STATUSSTR="/home/fpp/media filesystem is only ${USED}% used"
+        STATUSSTR="${NAME} filesystem is only ${USED}% used"
     else
         STATUS=0
-        STATUSSTR="/home/fpp/media filesystem is ${USED}% used"
+        STATUSSTR="${NAME} filesystem is ${USED}% used"
     fi
 
     PrintItemFoot

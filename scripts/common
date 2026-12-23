@@ -431,16 +431,20 @@ logStage() {
     echo "===== $1 ====="
 }
 
-# Built binaries start with an ELF/Mach-O header; a power loss after a build can
+EXE_SUFFIX=""
+[ "${FPPPLATFORM}" != "Windows" ] || EXE_SUFFIX=".exe"
+
+# Built binaries start with an ELF/Mach-O/PE header; a power loss after a build can
 # leave them zero-filled (#3120). Mirrors fppdBinaryValid() in www/common.php.
 fppdBinaryValid() {
     local f magic
-    [ -x "${FPPBINDIR}/fppd" ] || return 1
-    for f in "${FPPBINDIR}/fppd" "${FPPBINDIR}/fppinit" "${FPPBINDIR}/libfpp.so" "${FPPBINDIR}/libfpp.dylib"; do
+    [ -x "${FPPBINDIR}/fppd${EXE_SUFFIX}" ] || return 1
+    for f in "${FPPBINDIR}/fppd${EXE_SUFFIX}" "${FPPBINDIR}/fppinit" "${FPPBINDIR}/libfpp.so" "${FPPBINDIR}/libfpp.dylib"; do
         [ -e "$f" ] || continue
         magic=$(head -c 4 "$f" 2>/dev/null | od -An -tx1 | tr -d ' \n')
         case "$magic" in
             7f454c46|cffaedfe|cefaedfe|cafebabe) ;;
+            4d5a*) [ "${FPPPLATFORM}" = "Windows" ] || return 1 ;;
             *) return 1 ;;
         esac
     done
@@ -450,7 +454,84 @@ fppdBinaryValid() {
 # Whether fppd's own API answers.  A running fppd that doesn't is starting,
 # stopping, or wedged.
 fppdAnswers() {
-    curl -s -f -m 3 -o /dev/null "http://127.0.0.1:32322/fppd/version"
+    # Not -o /dev/null: Windows' curl has no such file.
+    curl -s -f -m 3 "http://127.0.0.1:32322/fppd/version" > /dev/null
+}
+
+# fppd's process id; nothing when it is not running.
+fppdPID() {
+    if [ "${FPPPLATFORM}" = "Windows" ]; then
+        pgrep -x fppd.exe | head -n 1
+    else
+        pgrep -xo fppd
+    fi
+}
+
+# The address of each IPv4 default gateway, one per line, as the routing table
+# lists them.
+defaultGateways() {
+    case "${FPPPLATFORM}" in
+        Windows) netstat -rn | awk '$1 == "0.0.0.0" && $2 == "0.0.0.0" && $3 ~ /^[0-9.]+$/ { print $3 }' ;;
+        MacOS) netstat -rn -f inet | awk '$1 == "default" && $2 ~ /^[0-9.]+$/ { print $2 }' ;;
+        *) netstat -rn | awk '$1 == "0.0.0.0" { print $2 }' ;;
+    esac
+}
+
+# Whether $1 answers one ping within 2 seconds.
+pingOnce() {
+    if [ "${FPPPLATFORM}" = "MacOS" ]; then
+        ping -c 1 -q -W 2000 "$1" > /dev/null 2>&1 # milliseconds there
+    else
+        ping -c 1 -q -W 2 "$1" > /dev/null 2>&1
+    fi
+}
+
+# Whether the name $1 can be looked up.
+nameResolves() {
+    case "${FPPPLATFORM}" in
+        # Exits 0 either way; the name is in its output only with an answer.
+        Windows) nslookup.exe "$1" 2>/dev/null | grep -qiF "$1" ;;
+        MacOS) [ -n "$(dscacheutil -q host -a name "$1" 2>/dev/null)" ] ;;
+        *) [ -n "$(getent hosts "$1" 2>&1)" ] ;;
+    esac
+}
+
+# How the desktop's own time service is doing: "ok", "unsynchronized" or
+# "stopped".  For Windows and macOS, which have no timedatectl or chrony.
+desktopTimeSync() {
+    if [ "${FPPPLATFORM}" = "MacOS" ]; then
+        if pgrep -x timed > /dev/null 2>&1; then echo ok; else echo stopped; fi
+        return
+    fi
+    local out
+    if ! out=$(w32tm.exe /query /status 2>/dev/null); then
+        echo stopped
+        return
+    fi
+    # The first line is the leap indicator, 3 for a clock never set.  The
+    # labels are in the user's language, the number is not.
+    case "$(printf '%s\n' "$out" | head -n 1)" in
+        *": 3("* | *":3("*) echo unsynchronized ;;
+        *) echo ok ;;
+    esac
+}
+
+# How full the filesystem holding $1 is, in percent, without the sign.
+diskUsedPercent() {
+    df -k "$1" | awk 'NR > 1 && match($0, /[0-9]+%/) { print substr($0, RSTART, RLENGTH - 1); exit }'
+}
+
+# The media folder whose disk the health check looks at.
+MEDIADISKDIR="/home/fpp/media"
+[ -z "${FPP_DESKTOP:-}" ] || MEDIADISKDIR="${MEDIADIR}"
+
+# Whether the media is on a filesystem of its own, worth a line of its own.
+mediaIsSeparateDisk() {
+    if [ -n "${FPP_DESKTOP:-}" ]; then
+        [ "$(df -k "${MEDIADISKDIR}" | awk 'NR == 2 { print $1 }')" != "$(df -k / | awk 'NR == 2 { print $1 }')" ]
+    else
+        mount | grep -q "/home/fpp/media"
+    fi
 }
 
 # The tids of process $1's threads in uninterruptible sleep (state D), space
@@ -469,6 +550,11 @@ fppdStuckThreads() {
     echo "${tids# }"
 }
 
+# A stray NUL must not make grep call the settings file binary and print none of
+# it.  busybox's grep (Windows) has no such notion, and no such option.
+GREP_TEXT="--binary-files=text"
+[ "${FPPPLATFORM}" != "Windows" ] || GREP_TEXT=""
+
 getSetting() {
     SETTING=$1
     if [ -f "${CFGFILE}" ]; then
@@ -477,10 +563,10 @@ getSetting() {
             # return an empty value.  Read anyway on timeout.
             exec {FD}<"$CFGFILE"
             flock -s -w 5 ${FD} || echo "getSetting: ${CFGFILE} still locked after 5s, reading ${SETTING} anyway" >&2
-            grep -i --binary-files=text "^${SETTING}[[:space:]]*=.*" "${CFGFILE}" | sed -E -e "s/^${SETTING}[[:space:]]*=[[:space:]]*(.*)/\1/" -e 's/"//g'
+            grep -i ${GREP_TEXT} "^${SETTING}[[:space:]]*=.*" "${CFGFILE}" | sed -E -e "s/^${SETTING}[[:space:]]*=[[:space:]]*(.*)/\1/" -e 's/"//g'
             exec {FD}<&-
         else
-            grep -i --binary-files=text "^${SETTING}[[:space:]]*=.*" "${CFGFILE}" | sed -E -e "s/^${SETTING}[[:space:]]*=[[:space:]]*(.*)/\1/" -e 's/"//g'
+            grep -i ${GREP_TEXT} "^${SETTING}[[:space:]]*=.*" "${CFGFILE}" | sed -E -e "s/^${SETTING}[[:space:]]*=[[:space:]]*(.*)/\1/" -e 's/"//g'
         fi
     fi
 }
@@ -499,7 +585,7 @@ localWebURL() {
 
 getSettingLocked() {
     SETTING=$1
-    grep -i --binary-files=text "^${SETTING}[[:space:]]*=.*" "${CFGFILE}" | sed -e "s/.*=[[:space:]]*//" -e 's/"//g'
+    grep -i ${GREP_TEXT} "^${SETTING}[[:space:]]*=.*" "${CFGFILE}" | sed -e "s/.*=[[:space:]]*//" -e 's/"//g'
 }
 
 # getSettingInfo SETTING_NAME ATTRIBUTE_NAME
