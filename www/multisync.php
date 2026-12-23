@@ -304,6 +304,7 @@
             FPP_BEAGLEBONE: new Set(Array.from({ length: 31 }, function (_, i) { return i + 65; })),
             // 0x70 = 112
             FPP_MAC:       new Set([0x70]),
+            FPP_WINDOWS:   new Set([0x71]),
             // 0x60 = 96
             FPP_ARMBIAN:   new Set([0x60]),
             // 0x00 = 0
@@ -334,6 +335,7 @@
         function isFPPPi(typeId)          { return isDeviceType(typeId, 'FPP_PI'); }
         function isFPPBeagleBone(typeId)  { return isDeviceType(typeId, 'FPP_BEAGLEBONE'); }
         function isFPPMac(typeId)         { return isDeviceType(typeId, 'FPP_MAC'); }
+        function isFPPWindows(typeId)     { return isDeviceType(typeId, 'FPP_WINDOWS'); }
         function isFPPArmbian(typeId)     { return isDeviceType(typeId, 'FPP_ARMBIAN'); }
         function isUnknownController(typeId) { return isDeviceType(typeId, 'UNKNOWN'); }
         function isFalcon(typeId)         { return isDeviceType(typeId, 'FALCON'); }
@@ -4861,6 +4863,7 @@
                 'FPP (BeagleBone)': 'FPP (BeagleBone)',
                 'FPP (Armbian)': 'FPP (Armbian)',
                 'FPP (MacOS)': 'FPP (MacOS)',
+                'FPP (Windows)': 'FPP (Windows)',
                 'Non-FPP (All)': 'Non-FPP (All)',
                 'Falcon': 'Falcon',
                 'FalconV4': 'FalconV4',
@@ -4884,6 +4887,7 @@
                     case 'fpp (beaglebone)': return isFPPBeagleBone(typeId);
                     case 'fpp (armbian)': return isFPPArmbian(typeId);
                     case 'fpp (macos)': return isFPPMac(typeId);
+                    case 'fpp (windows)': return isFPPWindows(typeId);
                     // Everything that is not an FPP instance, including devices whose
                     // type we could not identify (Unknown, 0x00).  Deliberately the
                     // inverse of isFPP() rather than an OR of the individual

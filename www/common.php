@@ -190,13 +190,12 @@ function ScrubFile($filename, $taboo = array("emailpass", "emailgpass", "MQTTPas
     return $dataStr;
 }
 
-// True where FPP runs without PipeWire (the macOS build), so every PipeWire
+// True where FPP runs without PipeWire (the desktop apps), so every PipeWire
 // path -- pw-dump, pactl, the generated audio-group configs and the service
 // restarts that apply them -- has nothing to talk to.
 function PlatformHasNoPipeWire()
 {
-    global $settings;
-    return isset($settings['Platform']) && $settings['Platform'] == "MacOS";
+    return PlatformIsDesktopOS();
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -3412,7 +3411,7 @@ function git_state_file_cache($cache_name, $data_function)
     return file_cache($cache_name, $data_function, 86400);
 }
 
-function file_cache($cache_name, $data_function, $cache_time = 90, $grace_time = 10, $cache_dir = "/tmp")
+function file_cache($cache_name, $data_function, $cache_time = 90, $grace_time = 10, $cache_dir = TEMP_DIR)
 {
     $file_path = $cache_dir . "/cache_" . $cache_name . ".cache";
     $file_path_lock = $cache_dir . "/cache_" . $cache_name . ".cache_recalc";
@@ -3485,7 +3484,7 @@ function file_cache_dir_persistent()
 {
     global $settings;
     $dir = $settings['mediaDirectory'] . '/cache';
-    return is_dir($dir) ? $dir : '/tmp';
+    return is_dir($dir) ? $dir : TEMP_DIR;
 }
 
 
@@ -4601,11 +4600,32 @@ function network_list_interfaces_array()
 }
 
 /**
+ * net_get_interfaces(), under the names the rest of FPP uses.  On Windows PHP
+ * lists adapters by GUID, with the unplugged ones and loopback among them.
+ */
+function InterfaceAddresses()
+{
+    global $settings;
+    $all = @net_get_interfaces() ?: array();
+    if ($settings['Platform'] != "Windows") {
+        return $all;
+    }
+    $out = array();
+    foreach ($all as $guid => $info) {
+        $name = FPPWindowsInterfaceName($guid, $info);
+        if (!empty($info['up']) && stripos($name, 'loopback') === false) {
+            $out[$name] = $info;
+        }
+    }
+    return $out;
+}
+
+/**
  * The interface the UDP outputs (E1.31/Art-Net/DDP) use when none is set, for
  * the Output Interface select to show before anything is saved.  The same rule
  * as fppd's UDPOutput: in getifaddrs order, the first interface with an IPv4
  * address whose name starts with "e", else the first with an IPv4 address.
- * $interfaces is network_list_interfaces_array(); $addrs is net_get_interfaces(),
+ * $interfaces is network_list_interfaces_array(); $addrs is InterfaceAddresses(),
  * which lists in getifaddrs order.  Falls back to the first listed interface.
  */
 function DefaultOutputInterface($interfaces, $addrs)
@@ -4623,7 +4643,7 @@ function DefaultOutputInterface($interfaces, $addrs)
         }
     }
     foreach ($withV4 as $name) {
-        if ($name[0] == 'e') {
+        if ($name[0] == 'e' || $name[0] == 'E') { // eth0, en0; "Ethernet" on Windows
             return $name;
         }
     }
@@ -5258,7 +5278,7 @@ function GetSystemInfoJsonInternal($simple = false, $network = true)
                 // The IPv4 addresses of every interface but lo and usb*, from
                 // getifaddrs() rather than a forked `ip`.  Family 2 is AF_INET.
                 $IPs = array();
-                foreach (net_get_interfaces() ?: array() as $ifname => $iface) {
+                foreach (InterfaceAddresses() as $ifname => $iface) {
                     if ($ifname == "lo" || strpos($ifname, 'usb') !== false) {
                         continue;
                     }

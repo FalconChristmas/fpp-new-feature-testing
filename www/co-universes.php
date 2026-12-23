@@ -101,7 +101,7 @@ if (file_exists(__DIR__ . "/fppdefines.php")) {
 		if ($ifaceE131 == "") {
 			// Nothing saved yet: select the interface fppd itself would use,
 			// not a fixed "eth0" that a Mac or a Wi-Fi-only Pi doesn't have.
-			$ifaceE131 = DefaultOutputInterface($interfaces, @net_get_interfaces() ?: array());
+			$ifaceE131 = DefaultOutputInterface($interfaces, InterfaceAddresses());
 		}
 		foreach ($interfaces as $iface) {
 			$iface = preg_replace("/:$/", "", $iface);
@@ -110,10 +110,12 @@ if (file_exists(__DIR__ . "/fppdefines.php")) {
 				$ifaceChecked = " selected";
 				$found = 1;
 			}
-			echo "<option value='" . $iface . "'" . $ifaceChecked . ">" . $iface . "</option>";
+			$ifaceHtml = htmlspecialchars($iface, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+			echo "<option value='" . $ifaceHtml . "'" . $ifaceChecked . ">" . $ifaceHtml . "</option>";
 		}
 		if (!$found && ($ifaceE131 != "")) {
-			echo "<option value='" . $ifaceE131 . "' selected>" . $ifaceE131 . "</option>";
+			$ifaceHtml = htmlspecialchars($ifaceE131, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+			echo "<option value='" . $ifaceHtml . "' selected>" . $ifaceHtml . "</option>";
 		}
 	}
 	?>

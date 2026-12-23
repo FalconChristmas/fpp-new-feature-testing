@@ -987,6 +987,9 @@ MultiSyncSystemType MultiSync::ModelStringToType(std::string model) {
     if (model == "MacOS") {
         return kSysTypeMacOS;
     }
+    if (model == "Windows") {
+        return kSysTypeWindows;
+    }
     if (model == "Armbian") {
         return kSysTypeFPPArmbian;
     }
@@ -1167,8 +1170,10 @@ bool MultiSync::FillLocalSystemInfo(void) {
  *
  */
 std::string MultiSync::GetHardwareModel(void) {
-#ifdef PLATFORM_OSX
+#if defined(PLATFORM_OSX)
     return "MacOS";
+#elif defined(PLATFORM_WINDOWS)
+    return "Windows";
 #else
     std::string result;
     std::string filename;
@@ -1339,6 +1344,8 @@ std::string MultiSync::GetTypeString(MultiSyncSystemType type, bool local) {
         return "Baldrick";
     case kSysTypeMacOS:
         return "MacOS";
+    case kSysTypeWindows:
+        return "Windows";
     case kSysTypeFPPArmbian:
         return "Armbian";
     case kSysTypeSanDevices:

@@ -115,6 +115,7 @@ typedef enum systemType {
     kSysTypeFPPPocketBeagle2 = 0x47,
     kSysTypeFPPArmbian = 0x60,
     kSysTypeMacOS = 0x70,
+    kSysTypeWindows = 0x71,
     // Values under 0x80 are "FPP based" and run full FPP
     kSysTypeFalconController = 0x80,
     kSysTypeFalconF16v2 = 0x81,

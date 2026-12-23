@@ -257,8 +257,8 @@ $id = 0;
                                     Services
                                 </a>
                             </li>
-                            <? // Partitions, SD cards and USB drives (lsblk, findmnt): nothing a Mac's FPP manages
-                            if ($settings['Platform'] != "MacOS" && ($uiLevel >= $storageUILevel || $tabId == "Storage")) { ?>
+                            <? // Partitions, SD cards and USB drives (lsblk, findmnt): nothing a desktop's FPP manages
+                            if (!PlatformIsDesktopOS() && ($uiLevel >= $storageUILevel || $tabId == "Storage")) { ?>
                                                     <li class="nav-item">
                                                         <? $tabIDs["Storage"] = $id++; ?>
                                                         <a class="nav-link" id="settings-storage-tab" data-bs-toggle="tab"

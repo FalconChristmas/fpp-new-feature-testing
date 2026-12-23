@@ -227,8 +227,10 @@ You can individually select what settings you want to reset." src="images/redesi
                         <div class="d-flex align-items-center gap-2 mb-1"><input type='checkbox' id='rc_uploads'><label for="rc_uploads">Uploads</label></div>
                         <div class="d-flex align-items-center gap-2 mb-1"><input type='checkbox' id='rc_caches'><label for="rc_caches">Caches</label></div>
                         <div class="d-flex align-items-center gap-2 mb-1"><input type='checkbox' id='rc_scripts'><label for="rc_scripts">Scripts</label></div>
+                        <? if (!PlatformIsDesktopOS()) { // the device's own accounts, and PipeWire ?>
                         <div class="d-flex align-items-center gap-2 mb-1"><input type='checkbox' id='rc_user'><label for="rc_user">Root/FPP User Files <span class="text-body-secondary">(ssh keys, history)</span></label></div>
                         <div class="d-flex align-items-center gap-2 mb-1"><input type='checkbox' id='rc_audiobackend'><label for="rc_audiobackend">Audio Backend (PipeWire)</label></div>
+                        <? } ?>
                     </div>
                 </div>
             </div>

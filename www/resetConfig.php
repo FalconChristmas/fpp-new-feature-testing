@@ -148,6 +148,10 @@ if (isset($_GET['areas'])) {
     // Only the areas defined above: each one is echoed into the page, and
     // anything else would only index $files with a name it doesn't have.
     $areas = array_values(array_intersect(preg_split('/,/', $areasStr), array_keys($files)));
+    if (PlatformIsDesktopOS()) {
+        // The device's own accounts, and PipeWire: neither is there.
+        $areas = array_values(array_diff($areas, array('user', 'audiobackend')));
+    }
 }
 
 // Plugin source (see www/api/controllers/plugin.php) is meant to survive

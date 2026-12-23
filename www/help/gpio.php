@@ -1,5 +1,5 @@
 <h3>GPIO Input Triggers</h3>
-<p>GPIO Inputs let a physical button, switch or sensor trigger FPP actions without using the web interface. Each trigger watches one GPIO pin on the Pi’s header or on an attached I/O board. When the electrical level changes, the trigger can run any FPP Commands you assign to its rising, falling or hold edges. Pins that are already reserved by a cape or by pixel-string outputs are removed from the pin list so they cannot be double-used.</p>
+<p>GPIO Inputs let a physical button, switch or sensor trigger FPP actions without using the web interface. Each trigger watches one GPIO pin on the Pi’s header or on an attached I/O board. When the electrical level changes, the trigger can run any FPP Commands you assign to its rising, falling or hold edges. Pins that are already reserved by a cape or by pixel-string outputs are removed from the pin list so they cannot be double-used. A Mac or Windows computer has no GPIO pins, so the page is not in the menu there.</p>
 
 <h4>Page layout</h4>
 <ul>

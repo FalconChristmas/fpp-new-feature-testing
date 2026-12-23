@@ -1099,7 +1099,7 @@ function GetZipDir()
     }
 
     // Re-format the file name
-    $filename = tempnam("/tmp", "FPP_$zipName");
+    $filename = tempnam(TEMP_DIR, "FPP_$zipName");
 
     // Create the object
     $zip = new ZipArchive();

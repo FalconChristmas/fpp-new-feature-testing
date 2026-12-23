@@ -418,6 +418,12 @@
                         }
                     }
 
+                    // The panels a player without a cape can drive are ColorLight's, and
+                    // that output isn't in the Windows build.
+                    if ($settings['Platform'] == "Windows") {
+                        $lpTabStyle = " hidden";
+                    }
+
                     // The Pixel Strings tab is only emitted on hardware that can drive
                     // strings directly, independently of whether the cape allows it.
                     $stringTabAvailable = $settings['BeaglePlatform'] || $settings['Platform'] == "Raspberry Pi" ||

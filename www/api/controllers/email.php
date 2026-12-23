@@ -41,7 +41,7 @@ function SendTestEmail() {
     global $settings;
     $result = Array();
     $result_code = 0;
-    $tmpfname = tempnam("/tmp", "sendmail-stderr.txt");
+    $tmpfname = tempnam(TEMP_DIR, "sendmail-stderr.txt");
 
     $emailTo = isset($settings['emailtoemail']) ? trim($settings['emailtoemail']) : '';
     // escapeshellarg() stops shell injection but not a value that starts with

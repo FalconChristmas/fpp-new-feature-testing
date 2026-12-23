@@ -510,7 +510,7 @@ function list_plugin_entries($menu)
                                 <? } ?>
                                 <a class="dropdown-item" href="plugins.php"><i class="fas fa-puzzle-piece"></i> Plugin
                                     Manager</a>
-                                <? if ($uiLevel >= 1 && $settings['Platform'] != "MacOS") { // apt packages ?>
+                                <? if ($uiLevel >= 1 && !PlatformIsDesktopOS()) { // apt packages ?>
                                     <a class="dropdown-item" href="packages.php"><i class="fas fa-box"></i> Packages </a>
                                 <? } ?>
                                 <? if ($uiLevel >= 1) { ?>
@@ -543,8 +543,10 @@ function list_plugin_entries($menu)
                                 <a class="dropdown-item" href="pixeloverlaymodels.php"><i class="fas fa-cubes"></i>
                                     Pixel Overlay
                                     Models</a>
+                                <? if (!PlatformIsDesktopOS() || $uiLevel > 2) { // a desktop's pins are simulated ?>
                                 <a class="dropdown-item" href="gpio.php"><i class="fas fa-exchange-alt"></i> GPIO
                                     Inputs</a>
+                                <? } ?>
                                 <?php list_plugin_entries("output"); ?>
                             </div>
                         </li>
@@ -562,7 +564,7 @@ function list_plugin_entries($menu)
                                     echo "<hr class='dropdown-divider'>\n";
                                 }
                                 ?>
-                                <a class="dropdown-item" href="about.php"><i class="fas fa-info-circle"></i> System Upgrade</a>
+                                <a class="dropdown-item" href="about.php"><i class="fas fa-info-circle"></i> <?= PlatformIsDesktopOS() ? "About FPP" : "System Upgrade" ?></a>
                                 <?php
                                 $eepromFile = "/home/fpp/media/tmp/eeprom.bin";
                                 if (!file_exists($eepromFile) && file_exists("/home/fpp/media/config/cape-eeprom.bin")) {
@@ -596,7 +598,7 @@ function list_plugin_entries($menu)
                                     $baseLink = $_SERVER['HTTP_X_FORWARDED_HOST'] . '/proxy/' . $_SERVER['SERVER_ADDR'];
                                 }
                                 ?>
-                                <? if ($settings['Platform'] != "MacOS") { // no web shell on port 4200 on a Mac ?>
+                                <? if (!PlatformIsDesktopOS()) { // no web shell on port 4200 on a desktop ?>
                                 <a class="<?= $externalLinkClass ?>" href="http://<?= $baseLink ?>:4200" target="_blank"
                                     rel="noopener noreferrer"><i class="fas fa-terminal"></i> SSH Shell</a>
                                 <? } ?>

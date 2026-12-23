@@ -970,6 +970,14 @@ void PixelOverlayManager::loadFonts() {
         findFonts("/usr/share/fonts/truetype/", fonts);
         findFonts("/usr/share/fonts/X11/Type1/", fonts);
         findFonts("/usr/local/share/fonts/", fonts);
+#elif defined(PLATFORM_WINDOWS)
+        // Installed for every user, and by this user for themselves.
+        const char* windir = getenv("WINDIR");
+        findFonts(std::string(windir && *windir ? windir : "C:/Windows") + "/Fonts/", fonts);
+        const char* local = getenv("LOCALAPPDATA");
+        if (local && *local) {
+            findFonts(std::string(local) + "/Microsoft/Windows/Fonts/", fonts);
+        }
 #else
         // The system's, the ones installed for every user, and the user's own
         // (a font installed by double-clicking it goes there).

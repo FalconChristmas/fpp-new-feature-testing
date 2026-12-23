@@ -49,7 +49,7 @@ Remove-Item "$app\fpp\www\virtualdisplay_assets" -Recurse -Force -ErrorAction Si
 if (Test-Path "$tree\media") { CopyTree "$tree\media" "$app\fpp\media" @('/XJ') }
 CopyFiles @(Get-ChildItem "$tree\LICENSE*" -File | ForEach-Object FullName) "$app\fpp"
 # fppd.pdb: without it a crash report has no function names or line numbers.
-CopyFiles @('fppd.exe', 'fppd.pdb', 'fpp.exe', 'fsequtils.exe', 'fpp-frontdoor.exe', 'fpp-crashreport.exe' | ForEach-Object { "$tree\src\$_" }) "$app\fpp\src"
+CopyFiles @('fppd.exe', 'fppd.pdb', 'fpp.exe', 'fppmm.exe', 'fsequtils.exe', 'fpp-frontdoor.exe', 'fpp-crashreport.exe' | ForEach-Object { "$tree\src\$_" }) "$app\fpp\src"
 Need "$tree\src\fpp-launcher.exe"
 Copy-Item "$tree\src\fpp-launcher.exe" "$app\FPP.exe"
 
@@ -64,7 +64,7 @@ CopyFiles @($exts | ForEach-Object { "$Deps\php\ext\php_$_.dll" }) "$app\php\ext
 # The GStreamer plugins fppd's pipelines use, not all 270.
 $plugins = -split @'
     coreelements playback typefindfunctions app autodetect
-    audioconvert audioresample audiorate audiomixer audioparsers audiofx audiotestsrc volume level interleave
+    audioconvert audioresample audiorate audiomixer audioparsers auparse audiofx audiotestsrc volume level interleave
     videoconvertscale videorate videofilter videocrop videoparsersbad videotestsrc compositor overlaycomposition
     deinterlace inter pango debugutilsbad
     isomp4 matroska avi asf ogg vorbis opus opusparse flac wavparse mpg123 lame aiff alaw mulaw apetag id3demux icydemux

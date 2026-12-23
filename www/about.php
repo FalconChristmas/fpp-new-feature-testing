@@ -1568,14 +1568,21 @@
         include 'menu.inc';
         ?>
         <div class="mainContainer">
-            <h1 class="title">System Upgrade</h1>
+            <?php
+            // A desktop app is updated by installing a newer one: there is no OS image
+            // for it, and git only where it runs from a source tree.
+            $desktopApp = PlatformIsDesktopOS();
+            $osHidden = $desktopApp ? ' d-none' : '';
+            $fppUpdateHidden = $desktopApp && !file_exists($settings['fppDir'] . '/.git') ? ' d-none' : '';
+            ?>
+            <h1 class="title"><?= $desktopApp ? 'About FPP' : 'System Upgrade' ?></h1>
             <div class="pageContent">
 
                 <!-- Update Banners (conditionally shown) -->
 
                 <!-- End of Life: slim severity strip so it does not compete with the
                      primary recommendation banner below. -->
-                <div id="eolBanner" class="fpp-banner fpp-banner--danger fpp-banner--strip" style="display: none;">
+                <div id="eolBanner" class="fpp-banner fpp-banner--danger fpp-banner--strip<?= $osHidden ?>" style="display: none;">
                     <div class="fpp-banner__icon">
                         <i class="fas fa-exclamation-circle"></i>
                     </div>
@@ -1590,7 +1597,7 @@
 
                 <!-- FPP software update available. Amber is the recommendation color in this
                      coordinated layout, matching the recommended card below. -->
-                <div id="fppUpdateBanner" class="fpp-banner fpp-banner--warning" style="display: none;">
+                <div id="fppUpdateBanner" class="fpp-banner fpp-banner--warning<?= $fppUpdateHidden ?>" style="display: none;">
                     <div class="fpp-banner__icon">
                         <i class="fas fa-arrow-circle-up"></i>
                     </div>
@@ -1601,7 +1608,7 @@
                     </div>
                 </div>
 
-                <div id="osUpdateBanner" class="fpp-banner fpp-banner--warning" style="display: none;">
+                <div id="osUpdateBanner" class="fpp-banner fpp-banner--warning<?= $osHidden ?>" style="display: none;">
                     <div class="fpp-banner__icon">
                         <i class="fas fa-exclamation-triangle"></i>
                     </div>
@@ -1614,7 +1621,7 @@
 
                 <!-- Upgrade Path Recommendation Banner (shown when both updates available).
                      Amber flows into the recommended card below. -->
-                <div id="upgradeRecommendationBanner" class="fpp-banner fpp-banner--warning" style="display: none;">
+                <div id="upgradeRecommendationBanner" class="fpp-banner fpp-banner--warning<?= $osHidden ?>" style="display: none;">
                     <div class="fpp-banner__icon">
                         <i class="fas fa-lightbulb"></i>
                     </div>
@@ -1690,10 +1697,15 @@
                     </div>
                 </div>
 
+                <?php if ($fppUpdateHidden != '') { ?>
+                    <p id="desktopUpdateNote"><i class="fas fa-info-circle"></i> To update FPP on this computer,
+                        install the newer version of the app over this one. Your media and settings are kept.</p>
+                <?php } ?>
+
                 <!-- Upgrade Options -->
                 <div class="row">
                     <!-- FPP Software Update -->
-                    <div class="col-xl-6 fpp-col-flex">
+                    <div class="col-xl-6 fpp-col-flex<?= $fppUpdateHidden ?>">
                         <div id="fppCard" class="card fpp-card fpp-card--accent fpp-card--accent-neutral fpp-card--flex">
                             <div class="fpp-card__header">
                                 <div class="fpp-card__icon fpp-card__icon--neutral">
@@ -1879,7 +1891,7 @@
                     </div>
 
                     <!-- Operating System Upgrade -->
-                    <div class="col-xl-6 fpp-col-flex">
+                    <div class="col-xl-6 fpp-col-flex<?= $osHidden ?>">
                         <div id="osCard" class="card fpp-card fpp-card--accent fpp-card--accent-neutral fpp-card--flex">
                             <div class="fpp-card__header">
                                 <div class="fpp-card__icon fpp-card__icon--neutral">
@@ -2020,7 +2032,7 @@
 
                 <?php if (isset($settings['uiLevel']) && $settings['uiLevel'] >= 1) { ?>
                     <!-- Revert to Previous Commit Card -->
-                    <div class="card fpp-card fpp-card--accent fpp-card--accent-neutral fpp-card--compact fpp-card--inline">
+                    <div class="card fpp-card fpp-card--accent fpp-card--accent-neutral fpp-card--compact fpp-card--inline<?= $fppUpdateHidden ?>">
                         <div class="fpp-card__icon fpp-card__icon--neutral">
                             <i class="fas fa-history"></i>
                         </div>
@@ -2065,7 +2077,7 @@
                 <?php } ?>
 
                 <!-- Comparison & FAQ Section - Side by Side -->
-                <div class="fpp-info-section">
+                <div class="fpp-info-section<?= $osHidden ?>">
                     <!-- Comparison Panel -->
                     <div class="fpp-info-panel">
                         <h4 class="fpp-info-panel__title"><i class="fas fa-balance-scale"></i> Quick Comparison</h4>

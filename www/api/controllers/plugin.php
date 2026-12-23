@@ -2250,7 +2250,7 @@ function PluginEmitIcon($data, $ext)
  */
 function PluginCachedIconData($repoName, $url, $ext)
 {
-	$file = '/tmp/cache_plugin_icon_' . preg_replace('/[^A-Za-z0-9_.-]/', '_', $repoName) . '.' . $ext;
+	$file = TEMP_DIR . '/cache_plugin_icon_' . preg_replace('/[^A-Za-z0-9_.-]/', '_', $repoName) . '.' . $ext;
 	if (file_exists($file) && (time() - filemtime($file)) < 86400) {
 		$data = @file_get_contents($file);
 		if ($data !== false && $data !== '') {

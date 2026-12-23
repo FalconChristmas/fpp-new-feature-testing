@@ -1,5 +1,5 @@
 <h3>About / System Upgrade</h3>
-<p>This page shows what is running on this FPP and helps you keep it up to date. At the top you see the device <b>Platform</b> and <b>Variant</b> (e.g. Raspberry Pi / Pi 4, BeagleBone Black), <b>Mode</b> (Player vs Remote), <b>Hostname</b> and <b>Host Description</b>, plus the installed <b>FPP Version</b> (e.g. <code>8.x-master-123-gabc</code>), <b>Local Git Version</b> hash, <b>OS Version</b> and <b>Kernel</b>. Those fields come from <code>api/system/status → advancedView</code> and are refreshed via <code>UpdateVersionInfo()</code>.</p>
+<p>This page shows what is running on this FPP and helps you keep it up to date. At the top you see the device <b>Platform</b> and <b>Variant</b> (e.g. Raspberry Pi / Pi 4, BeagleBone Black), <b>Mode</b> (Player vs Remote), <b>Hostname</b> and <b>Host Description</b>, plus the installed <b>FPP Version</b> (e.g. <code>8.x-master-123-gabc</code>), <b>Local Git Version</b> hash, <b>OS Version</b> and <b>Kernel</b>. Those fields come from <code>api/system/status → advancedView</code> and are refreshed via <code>UpdateVersionInfo()</code>. In the Mac and Windows apps the menu calls this page <b>About FPP</b> and there are no upgrade cards: install the newer version of the app to update FPP.</p>
 
 <h4>FPP Software card</h4>
 <ul>

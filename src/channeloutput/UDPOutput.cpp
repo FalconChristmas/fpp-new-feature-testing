@@ -95,6 +95,12 @@ struct UDPOutput::PingHost {
 // platform-independent (used on all targets); manual char checks avoid any new
 // header dependency.
 static bool isValidInterfaceName(const std::string& n) {
+#ifdef PLATFORM_WINDOWS
+    // Connection names, as Windows' settings show them ("Ethernet 2",
+    // "vEthernet (LAN)"), and renamed at will.  None reaches a shell here.
+    return !n.empty() && n.size() < IFNAMSIZ &&
+           std::none_of(n.begin(), n.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+#else
     if (n.empty() || n.size() > 15) {
         return false;
     }
@@ -110,6 +116,16 @@ static bool isValidInterfaceName(const std::string& n) {
         }
     }
     return true;
+#endif
+}
+
+// Whether an interface with an IPv4 address may be picked when none is set.
+static bool canAutoSelectInterface(const struct ifaddrs* i) {
+#ifdef PLATFORM_WINDOWS
+    return !(i->ifa_flags & IFF_LOOPBACK); // "Loopback Pseudo-Interface 1"
+#else
+    return strcmp(i->ifa_name, "lo") != 0;
+#endif
 }
 
 #ifdef __linux__
@@ -796,11 +812,12 @@ int UDPOutput::Init(Json::Value config) {
         if (tmp->ifa_addr && tmp->ifa_addr->sa_family == AF_INET) {
             GetInterfaceAddress(tmp->ifa_name, address, NULL, NULL);
             myIps.emplace(address);
-            if ((outInterface == "") && (strcmp(tmp->ifa_name, "lo"))) {
+            if ((outInterface == "") && canAutoSelectInterface(tmp)) {
                 if (firstInterface == "") {
                     firstInterface = tmp->ifa_name;
                 }
-                if (tmp->ifa_name[0] == 'e') {
+                // eth0, enp3s0, en0; "Ethernet" on Windows
+                if (tolower((unsigned char)tmp->ifa_name[0]) == 'e') {
                     outInterface = tmp->ifa_name;
                 }
             }

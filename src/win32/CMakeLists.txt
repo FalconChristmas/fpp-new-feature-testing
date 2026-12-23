@@ -323,6 +323,19 @@ fpp_program(fsequtils
 )
 target_link_libraries(fsequtils jsoncpp curl zstd z)
 
+# Sets pixel overlay models from scripts, through fppd's API.
+fpp_program(fppmm
+    fppversion.c
+    common.cpp
+    common_mini.cpp
+    fppmm.cpp
+    log.cpp
+    win32/WinAudio.cpp
+    win32/WinPosix.cpp
+    win32/WinSerial.cpp
+)
+target_link_libraries(fppmm jsoncpp curl)
+
 # Started by fppd, to report it if it crashes.  Nothing of fppd's in it.
 fpp_program(fpp-crashreport
     win32/WinCrashReport.cpp

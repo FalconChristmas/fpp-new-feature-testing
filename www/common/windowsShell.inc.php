@@ -481,6 +481,42 @@ function FPPWindowsSerialPorts()
 }
 
 /**
+ * An adapter's connection name ("Ethernet 2"), the name Windows' settings and
+ * fppd use, from net_get_interfaces()'s key (its GUID) and entry.
+ */
+function FPPWindowsInterfaceName($guid, $info)
+{
+    static $ip = false;
+    if ($ip === false) {
+        try {
+            $ip = FFI::cdef('
+                uint32_t ConvertInterfaceGuidToLuid(const void* guid, uint64_t* luid);
+                uint32_t ConvertInterfaceLuidToAlias(const uint64_t* luid, uint16_t* alias, size_t length);
+            ', 'iphlpapi.dll');
+        } catch (Throwable $e) {
+            error_log('Windows interface names are not available: ' . $e->getMessage());
+            $ip = null;
+        }
+    }
+    $hex = str_replace(array('{', '}', '-'), '', $guid);
+    if ($ip !== null && strlen($hex) == 32 && ctype_xdigit($hex)) {
+        // A GUID's first three fields are little-endian in memory.
+        $b = hex2bin($hex);
+        $b = strrev(substr($b, 0, 4)) . strrev(substr($b, 4, 2)) . strrev(substr($b, 6, 2)) . substr($b, 8);
+        $luid = $ip->new('uint64_t[1]');
+        $alias = $ip->new('uint16_t[257]');
+        if ($ip->ConvertInterfaceGuidToLuid($b, $luid) == 0 && $ip->ConvertInterfaceLuidToAlias($luid, $alias, 257) == 0) {
+            $name = iconv('UTF-16LE', 'UTF-8', FFI::string(FFI::cast('char*', FFI::addr($alias[0])), 512));
+            $name = explode("\0", (string) $name, 2)[0];
+            if ($name !== '') {
+                return $name;
+            }
+        }
+    }
+    return $info['description'] ?? $guid;
+}
+
+/**
  * The network interfaces in use, in the form of "ip -json address" that
  * network_list_interfaces_obj() returns.  Named as Windows' settings name them.
  */
@@ -490,7 +526,7 @@ function FPPWindowsInterfaces()
     $index = 0;
     foreach (net_get_interfaces() ?: array() as $name => $i) {
         $index++;
-        $label = $i['description'] ?? $name;
+        $label = FPPWindowsInterfaceName($name, $i);
         if (empty($i['up']) || stripos($label, 'loopback') !== false) {
             continue;
         }
