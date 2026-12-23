@@ -68,7 +68,7 @@
 </ul>
 
 <h5>Scripts — .sh / .pl / .pm / .php / .py</h5>
-<p>Columns: File, Size, Date Modified. Scripts extend FPP with custom commands, listeners or setup tasks.</p>
+<p>Columns: File, Size, Date Modified. Scripts extend FPP with custom commands, listeners or setup tasks. In FPP for Windows, PowerShell (.ps1) and command (.cmd / .bat) scripts work too; .py and .pl scripts need Python or Perl installed.</p>
 <ul>
     <li><b>View</b> (single) — Displays the script text in a viewer.</li>
     <li><b>Run</b> (single) — Executes the script immediately. Use with care.</li>

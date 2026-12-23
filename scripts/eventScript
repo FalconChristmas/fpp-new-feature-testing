@@ -8,7 +8,36 @@ BINDIR=$(cd "$(dirname "$0")" && pwd)
 export MEDIADIR FPPDIR CFGDIR CFGFILE SETTINGSFILE LOGDIR
 EXT=$(basename "$1" | sed -e "s/.*\.\([^\.]*\)/\1/")
 
-if [ "x${EXT}" = "xsh" ]
+# The desktop apps have PHP somewhere else, and Windows all of them.  Said on
+# stdout, the only output the File Manager shows.
+needProgram() {
+	command -v "$1" > /dev/null 2>&1 && return
+	echo "ERROR: $1 is not installed on this computer, and $2 needs it"
+	exit 127
+}
+
+if [ "${FPPPLATFORM}" = "Windows" ] && [ "x${EXT}" != "xcmd" ] && [ "x${EXT}" != "xbat" ]
+then
+	# As fppd runs them (useInterpreter() in src/win32/WinPosix.cpp)
+	case "${EXT}" in
+		sh) exec sh "$@" ;;
+		ps1) exec powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$@" ;;
+		php) needProgram php "$1"; exec php "$@" ;;
+		pl) needProgram perl "$1"; exec perl "$@" ;;
+		py)
+			PYTHON=python
+			command -v python > /dev/null 2>&1 || ! command -v py > /dev/null 2>&1 || PYTHON=py
+			needProgram ${PYTHON} "$1"
+			exec ${PYTHON} "$@"
+			;;
+	esac
+fi
+
+if [ "${FPPPLATFORM}" = "MacOS" ] && [ "x${EXT}" = "xphp" ]
+then
+	needProgram php "$1"
+	exec php "$@"
+elif [ "x${EXT}" = "xsh" ]
 then
 	exec /bin/bash "$@"
 elif [ "x${EXT}" = "xpl" ]

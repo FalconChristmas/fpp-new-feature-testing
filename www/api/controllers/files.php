@@ -23,7 +23,7 @@ function MapExtention($filename)
         return GetDirSetting("images");
     } else if (preg_match("/\.(eseq)$/i", $filename)) {
         return GetDirSetting("effects");
-    } else if (preg_match("/\.(sh|pl|pm|php|py)$/i", $filename)) {
+    } else if (IsScriptFileName($filename)) {
         return GetDirSetting("scripts");
     } else {
         $pluginDirectory = GetDirSetting("plugins");
@@ -1032,7 +1032,7 @@ function MoveFile()
                 $status = "ERROR: Couldn't move image file";
                 return json(array("status" => $status));
             }
-        } else if (preg_match("/\.(sh|pl|pm|php|py)$/i", $file)) {
+        } else if (IsScriptFileName($file)) {
             // Get rid of any DOS newlines
             $contents = file_get_contents($uploadDirectory . "/" . $file);
             $contents = str_replace("\r", "", $contents);

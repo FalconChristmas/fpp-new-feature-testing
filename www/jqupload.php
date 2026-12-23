@@ -24,7 +24,7 @@ $output_dir = $uploadDirectory . "/";
 
 // jqupload.php is the multisync file-push transport, and MoveFile() routes
 // many types onward (sequences, media, images, and event scripts -- including
-// .sh/.pl/.pm/.php/.py into scriptDirectory, which runEventScript executes by
+// .sh/.pl/.pm/.php/.py, and .ps1/.cmd/.bat on Windows, into scriptDirectory, which runEventScript executes by
 // design), so extensions cannot be allow-listed here without breaking core
 // flows. Instead refuse the server-executable leftovers that have no FPP use
 // at all: PHP would run them if they ever landed under the document root, and

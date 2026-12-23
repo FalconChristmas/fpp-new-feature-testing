@@ -516,7 +516,7 @@
                                 <div class="backdrop">
                                     <div class="row justify-content-between fileDetailsHeader">
                                         <div class="col-auto">
-                                            <h2>Scripts (.sh/.pl/.pm/.php/.py)</h2>
+                                            <h2>Scripts (<?= implode('/', ScriptFileKinds()) ?>)</h2>
                                         </div>
                                         <div class="col-auto fileCountDetails">
                                             <div class="row">

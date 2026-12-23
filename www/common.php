@@ -56,6 +56,18 @@ function PlatformIsDesktopOS()
     return in_array($settings['Platform'] ?? '', array('MacOS', 'Windows'), true);
 }
 
+/** The kinds of file that go in the scripts folder and can be run, for a person to read. */
+function ScriptFileKinds()
+{
+    return array_merge(array('.sh', '.pl', '.pm', '.php', '.py'),
+        PHP_OS_FAMILY === 'Windows' ? array('.ps1', '.cmd', '.bat') : array());
+}
+
+function IsScriptFileName($name)
+{
+    return in_array('.' . strtolower(pathinfo($name, PATHINFO_EXTENSION)), ScriptFileKinds(), true);
+}
+
 /**
  * A shell command line in the form proc_open() needs to run it in FPP's shell:
  * itself, or on Windows, where PHP would give it to cmd.exe, the arguments that
