@@ -40,10 +40,10 @@ void MacOSKeepAwake(bool working);
 // not active) - the caller then waits as it always has.
 int MacOSWaitForFd(int fd, int timeoutMs);
 
-// The view of the video window for a stream slot, shown and ready, for
-// GstVideoOverlay::set_window_handle(). The window is created on first use and
-// its frame is saved by macOS (NSUserDefaults, keyed per slot), so it reopens
-// where it was last left. Call BEFORE the pipeline starts, never from a
+// The view of the video window for a stream slot, about to be shown, for
+// GstVideoOverlay::set_window_handle(). Does not wait for the main thread. The
+// window's frame is saved by macOS (NSUserDefaults, keyed per slot), so it
+// reopens where it was last left. Call BEFORE the pipeline starts, never from a
 // GStreamer bus handler: GStreamer posts the window-handle request while
 // holding its GL display lock, and the main thread needs that same lock to
 // draw. Returns nullptr when Cocoa is not active.

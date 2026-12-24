@@ -23,6 +23,7 @@
 #include "MacOSApp.h"
 
 static std::atomic<bool> s_active{ false };
+static void makeVideoWindows();
 
 bool MacOSAppActive() {
     return s_active;
@@ -49,6 +50,7 @@ bool MacOSAppInit() {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
     }
+    makeVideoWindows();
     s_active = true;
     return true;
 }
@@ -116,57 +118,46 @@ int MacOSWaitForFd(int fd, int timeoutMs) {
 
 // ---- Video windows --------------------------------------------------------
 
-static std::map<int, NSWindow*> s_videoWindows;
-static std::map<int, int> s_videoWindowGeneration;
+// As many as StreamSlotManager has slots.  Made hidden when fppd starts, and
+// never destroyed, so that opening one never waits for the main thread: that
+// may itself be waiting, for a lock the thread starting a video holds.  Both
+// then stood still until the wait timed out, and the video opened in a plain
+// window of GStreamer's.
+static constexpr int VIDEO_WINDOWS = 5;
+static std::map<int, NSWindow*> s_videoWindows; // unchanged once s_active is set
+static std::map<int, void*> s_videoViews;       // likewise
+static std::map<int, int> s_videoWindowGeneration; // the main thread's
 
-// Run on the main thread, which spends its idle time in MacOSWaitForFd() and
-// so picks this up promptly. Bounded, because a caller that the main thread is
-// itself waiting on would otherwise deadlock; on timeout the block still runs
-// later, harmlessly, and the caller carries on without a window.
-static bool runOnMainThread(void (^block)(void), int timeoutMs) {
-    if ([NSThread isMainThread]) {
-        block();
-        return true;
+static void makeVideoWindows() {
+    for (int slot = 1; slot <= VIDEO_WINDOWS; slot++) {
+        NSWindow* window = [[NSWindow alloc] initWithContentRect:NSMakeRect(100, 100, 960, 540)
+                                                       styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable
+                                                         backing:NSBackingStoreBuffered
+                                                           defer:YES];
+        // No close button: the sink renders into this view for as long as
+        // the pipeline runs, so it must not go away underneath it.
+        [window setReleasedWhenClosed:NO];
+        [window setBackgroundColor:[NSColor blackColor]];
+        [window setTitle:slot > 1 ? [NSString stringWithFormat:@"FPP Video Output (slot %d)", slot] : @"FPP Video Output"];
+        // macOS saves the frame under this name whenever the window moves
+        // or resizes, and applies the saved frame here, so the window
+        // always comes back where it was last left.
+        [window setFrameAutosaveName:[NSString stringWithFormat:@"FPP Video Output %d", slot]];
+        s_videoWindows[slot] = window;
+        s_videoViews[slot] = (__bridge void*)[window contentView];
     }
-    dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        block();
-        dispatch_semaphore_signal(done);
-    });
-    return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeoutMs * NSEC_PER_MSEC)) == 0;
 }
 
 void* MacOSShowVideoWindow(int slot) {
-    if (!s_active) {
+    auto view = s_videoViews.find(slot);
+    if (!s_active || view == s_videoViews.end()) {
         return nullptr;
     }
-    auto view = std::make_shared<std::atomic<void*>>(nullptr);
-    bool ran = runOnMainThread(^{
-        NSWindow* window = s_videoWindows[slot];
-        if (!window) {
-            window = [[NSWindow alloc] initWithContentRect:NSMakeRect(100, 100, 960, 540)
-                                                 styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable
-                                                   backing:NSBackingStoreBuffered
-                                                     defer:NO];
-            // No close button: the sink renders into this view for as long as
-            // the pipeline runs, so it must not go away underneath it.
-            [window setReleasedWhenClosed:NO];
-            [window setBackgroundColor:[NSColor blackColor]];
-            NSString* title = slot > 1 ? [NSString stringWithFormat:@"FPP Video Output (slot %d)", slot]
-                                       : @"FPP Video Output";
-            [window setTitle:title];
-            // macOS saves the frame under this name whenever the window moves
-            // or resizes, and applies the saved frame here, so the window
-            // always comes back where it was last left.
-            [window setFrameAutosaveName:[NSString stringWithFormat:@"FPP Video Output %d", slot]];
-            s_videoWindows[slot] = window;
-        }
+    dispatch_async(dispatch_get_main_queue(), ^{
         s_videoWindowGeneration[slot]++; // cancels any pending hide
-        [window orderFrontRegardless];
-        view->store((__bridge void*)[window contentView]);
-    },
-                               2000);
-    return ran ? view->load() : nullptr;
+        [s_videoWindows[slot] orderFrontRegardless];
+    });
+    return view->second;
 }
 
 void MacOSHideVideoWindowSoon(int slot) {
