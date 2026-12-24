@@ -562,6 +562,13 @@ bool setUpDesktop(const DesktopOptions& options, DesktopSetup& setup, std::strin
     setenv("FPP_BUSYBOX", bb.c_str(), 1);
 #endif
 
+    // Who may have a page, until a UI password is chosen: as fppinit writes it
+    // on an appliance.  (Without --allow-remote no other computer gets as far.)
+    std::string access = setup.media + "/config/ui-password-config.conf";
+    if (::access(access.c_str(), F_OK) != 0) {
+        std::ofstream(access) << "<RequireAny>\n  Require all granted\n</RequireAny>\n\nSetEnvIf Host ^ LOCAL_PROTECT=0\n";
+    }
+
     // The Content-Security-Policy.  The appliance generates it into FPP's own
     // etc/ at each boot (ManageApacheContentPolicy.sh, from FPPINIT); FPP's
     // files may not be writable here, so it goes in the media folder, named in

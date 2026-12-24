@@ -6,6 +6,7 @@
 # without the PCH (and its flags) and do not wait for it.
 
 OBJECTS_fpp-frontdoor = \
+	frontdoor/Bcrypt.o \
 	frontdoor/Compress.o \
 	frontdoor/Desktop.o \
 	frontdoor/FrontDoor.o \
@@ -18,7 +19,8 @@ OBJECTS_fpp-frontdoor = \
 
 LIBS_fpp-frontdoor = -ldrogon -ltrantor -ljsoncpp -lz -lpthread $(LIBS_fpp-frontdoor-crypt)
 
-# The UI password's bcrypt and DES hashes (crypt_r); macOS has crypt() in libc.
+# The UI password's bcrypt and DES hashes (crypt_r); macOS has crypt() in libc,
+# for DES, and Bcrypt.cpp.
 ifneq ($(shell uname -s),Darwin)
 LIBS_fpp-frontdoor-crypt = -lcrypt
 endif

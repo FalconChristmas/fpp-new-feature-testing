@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -57,6 +58,7 @@ enum { ID_OPEN = 100,
        ID_PORT,
        ID_BROWSER,
        ID_LOGIN,
+       ID_REMOTE,
        ID_NOTE };
 
 static HWND window, settingsWindow;
@@ -67,6 +69,15 @@ static HANDLE frontDoor;
 static DWORD frontDoorPid;
 static HANDLE logFile = INVALID_HANDLE_VALUE;
 static bool quitting, noOpen;
+// The front door ended by itself: how often in a row, and when it started.
+static int crashes;
+static ULONGLONG startedAt;
+constexpr UINT_PTR TIMER_START_AGAIN = 1;
+// A front door that ends by itself is started again, but not for ever when it
+// can't stay up a minute.
+constexpr int CRASHES_ALLOWED = 5;
+// fpp-app.log is kept to about this size, with the one before it as .1.
+constexpr LONGLONG LOG_SIZE = 5000000;
 // A restart on another port: the port asked for, and the one FPP was on.
 static int restartPort, requestedPort, previousPort;
 
@@ -109,6 +120,44 @@ static void setStartsAtLogin(bool on) {
     } else {
         RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, L"FPP");
     }
+}
+
+// Answer other computers, not only this one.
+static bool allowsRemote() {
+    DWORD v = 0, len = sizeof(v);
+    RegGetValueW(HKEY_CURRENT_USER, REG_KEY, L"AllowRemote", RRF_RT_REG_DWORD, nullptr, &v, &len);
+    return v != 0;
+}
+
+static DWORD runHidden(const std::wstring& file, const std::wstring& args, bool elevated) {
+    SHELLEXECUTEINFOW e = { sizeof(e) };
+    e.fMask = SEE_MASK_NOCLOSEPROCESS;
+    e.lpVerb = elevated ? L"runas" : nullptr;
+    e.lpFile = file.c_str();
+    e.lpParameters = args.c_str();
+    e.nShow = SW_HIDE;
+    DWORD code = 1;
+    if (ShellExecuteExW(&e) && e.hProcess) {
+        WaitForSingleObject(e.hProcess, 60000);
+        GetExitCodeProcess(e.hProcess, &code);
+        CloseHandle(e.hProcess);
+    }
+    return code;
+}
+
+// Windows Firewall lets other computers in only with the rules the installer
+// makes, unless its box for that was cleared: then make them now, for which
+// Windows asks for an administrator.  The same rules as in FPP.iss.
+static bool openFirewall() {
+    if (runHidden(L"netsh.exe", L"advfirewall firewall show rule name=FPP", false) == 0) {
+        return true;
+    }
+    std::wstring cmd;
+    for (const wchar_t* exe : { L"fpp-frontdoor.exe", L"fppd.exe" }) {
+        cmd += (cmd.empty() ? L"" : L" && ") + std::wstring(L"netsh advfirewall firewall add rule name=\"FPP\" dir=in action=allow program=\"") + appDir +
+               L"\\fpp\\src\\" + exe + L"\" remoteip=localsubnet profile=any";
+    }
+    return runHidden(L"cmd.exe", L"/s /c \"" + cmd + L"\"", true) == 0;
 }
 
 static int portOf(const std::wstring& u) {
@@ -230,11 +279,23 @@ static void setUpEnvironment() {
 static void openLog() {
     std::wstring name = media + L"\\logs\\fpp-app.log";
     WIN32_FILE_ATTRIBUTE_DATA a;
-    if (GetFileAttributesExW(name.c_str(), GetFileExInfoStandard, &a) && (a.nFileSizeHigh || a.nFileSizeLow > 5000000)) {
+    if (GetFileAttributesExW(name.c_str(), GetFileExInfoStandard, &a) && (a.nFileSizeHigh || a.nFileSizeLow > LOG_SIZE)) {
         MoveFileExW(name.c_str(), (name + L".1").c_str(), MOVEFILE_REPLACE_EXISTING);
     }
     logFile = CreateFileW(name.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+}
+
+static void writeLog(const char* text, DWORD len) {
+    static std::mutex m;
+    std::lock_guard<std::mutex> l(m);
+    DWORD w;
+    WriteFile(logFile, text, len, &w, nullptr);
+    LARGE_INTEGER size;
+    if (GetFileSizeEx(logFile, &size) && size.QuadPart > LOG_SIZE) {
+        CloseHandle(logFile);
+        openLog();
+    }
 }
 
 static void fail(const std::wstring& text) {
@@ -258,6 +319,9 @@ static void start(int port, bool open) {
     }
     if (open) {
         cmd += L" --open";
+    }
+    if (allowsRemote()) {
+        cmd += L" --allow-remote";
     }
     requestedPort = port;
     lastLines.clear();
@@ -287,6 +351,7 @@ static void start(int port, bool open) {
     CloseHandle(pi.hThread);
     frontDoor = pi.hProcess;
     frontDoorPid = pi.dwProcessId;
+    startedAt = GetTickCount64();
 
     // Read everything it writes, always: a full pipe would stop it.  What it
     // starts may keep the pipe open after it ends, so its end is watched apart.
@@ -294,8 +359,7 @@ static void start(int port, bool open) {
         char buf[4096];
         DWORD n;
         while (ReadFile(rd, buf, sizeof(buf), &n, nullptr) && n) {
-            DWORD w;
-            WriteFile(logFile, buf, n, &w, nullptr);
+            writeLog(buf, n);
             auto* s = new std::string(buf, n);
             if (!PostMessageW(window, WM_OUTPUT, 0, (LPARAM)s)) {
                 delete s;
@@ -325,14 +389,14 @@ static bool askToStop() {
 }
 
 static void stopFrontDoor() {
-    // Up to 20 s for an fppd that won't stop.
+    // Up to 20 s for an fppd that won't stop, and 10 for the plugins' scripts.
     std::thread([h = frontDoor] {
         for (int i = 0; i < 50 && !askToStop(); i++) {
             if (WaitForSingleObject(h, 100) == WAIT_OBJECT_0) {
                 return;
             }
         }
-        if (WaitForSingleObject(h, 30000) != WAIT_OBJECT_0) {
+        if (WaitForSingleObject(h, 40000) != WAIT_OBJECT_0) {
             TerminateProcess(h, 1);
         }
     }).detach();
@@ -396,7 +460,28 @@ static std::wstring lastWords(int lines) {
     return wide(at == std::string::npos || at == 0 ? s : s.substr(at + 1));
 }
 
+// The front door ended by itself: start it again (it starts fppd), a little
+// later each time.  False when it never came up or keeps ending.
+static bool startAgain(DWORD code, bool wasUp) {
+    if (!wasUp && crashes == 0) {
+        return false;
+    }
+    if (GetTickCount64() - startedAt >= 60000) {
+        crashes = 0;
+    }
+    if (++crashes > CRASHES_ALLOWED) {
+        return false;
+    }
+    int wait = 1 << (crashes - 1);
+    char line[160];
+    snprintf(line, sizeof(line), "FPP.exe: fpp-frontdoor ended by itself (0x%08lX); starting it again in %d s\r\n", code, wait);
+    writeLog(line, (DWORD)strlen(line));
+    SetTimer(window, TIMER_START_AGAIN, wait * 1000, nullptr);
+    return true;
+}
+
 static void onEnded(DWORD code) {
+    const bool wasUp = !url.empty();
     CloseHandle(frontDoor);
     frontDoor = nullptr;
     url.clear();
@@ -415,6 +500,9 @@ static void onEnded(DWORD code) {
         // Taken since Settings checked it: come back where FPP was.
         message(L"FPP could not use port " + std::to_wstring(requestedPort) + L".\n\n" + lastWords(1));
         start(previousPort, openBrowser());
+        return;
+    }
+    if (startAgain(code, wasUp)) {
         return;
     }
     wchar_t hex[16];
@@ -442,8 +530,16 @@ static void saveSettings(HWND w) {
     if (login != startsAtLogin()) {
         setStartsAtLogin(login);
     }
+    DWORD remote = IsDlgButtonChecked(w, ID_REMOTE) == BST_CHECKED;
+    const bool remoteChanged = (remote != 0) != allowsRemote();
+    if (remoteChanged) {
+        RegSetKeyValueW(HKEY_CURRENT_USER, REG_KEY, L"AllowRemote", REG_DWORD, &remote, sizeof(remote));
+        if (remote && !openFirewall()) {
+            message(L"Windows Firewall was not changed, so it may keep other computers from reaching FPP.", MB_ICONWARNING);
+        }
+    }
     DestroyWindow(w);
-    if (port == current || !frontDoor || url.empty()) {
+    if ((port == current && !remoteChanged) || !frontDoor || url.empty()) {
         return;
     }
     // The front door saves the new port as HTTPPort once it is listening.
@@ -486,7 +582,7 @@ static void showSettings() {
     UINT dpi = GetDpiForSystem();
     auto px = [dpi](int v) { return MulDiv(v, dpi, 96); };
     DWORD style = WS_CAPTION | WS_SYSMENU | WS_POPUP;
-    RECT r = { 0, 0, px(430), px(222) };
+    RECT r = { 0, 0, px(430), px(288) };
     AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi);
     int width = r.right - r.left, height = r.bottom - r.top;
     HWND w = CreateWindowExW(WS_EX_CONTROLPARENT, L"FPPSettings", L"FPP Settings", style,
@@ -509,12 +605,17 @@ static void showSettings() {
         0, 16, 48, 398, 40, 0);
     add(L"BUTTON", L"Open FPP in the &browser when it starts", WS_TABSTOP | BS_AUTOCHECKBOX, 16, 94, 398, 22, ID_BROWSER);
     add(L"BUTTON", L"Start FPP when I &log in to Windows", WS_TABSTOP | BS_AUTOCHECKBOX, 16, 118, 398, 22, ID_LOGIN);
-    add(L"STATIC", portNote.c_str(), 0, 16, 148, 398, 34, ID_NOTE);
-    add(L"BUTTON", L"Save", WS_TABSTOP | BS_DEFPUSHBUTTON, 246, 184, 80, 26, IDOK);
-    add(L"BUTTON", L"Cancel", WS_TABSTOP, 334, 184, 80, 26, IDCANCEL);
+    add(L"BUTTON", L"Let other &computers and phones use this FPP", WS_TABSTOP | BS_AUTOCHECKBOX, 16, 142, 398, 22, ID_REMOTE);
+    add(L"STATIC", L"Needed for FPP Connect and for other players. Anyone on your network can then control it, unless you set a "
+                   L"UI password in FPP's settings.",
+        0, 34, 166, 380, 40, 0);
+    add(L"STATIC", portNote.c_str(), 0, 16, 212, 398, 34, ID_NOTE);
+    add(L"BUTTON", L"Save", WS_TABSTOP | BS_DEFPUSHBUTTON, 246, 250, 80, 26, IDOK);
+    add(L"BUTTON", L"Cancel", WS_TABSTOP, 334, 250, 80, 26, IDCANCEL);
     DWORD open = 1, len = sizeof(open);
     RegGetValueW(HKEY_CURRENT_USER, REG_KEY, L"OpenBrowser", RRF_RT_REG_DWORD, nullptr, &open, &len);
     CheckDlgButton(w, ID_BROWSER, open ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(w, ID_REMOTE, allowsRemote() ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(w, ID_LOGIN, startsAtLogin() ? BST_CHECKED : BST_UNCHECKED);
     settingsWindow = w;
     ShowWindow(w, SW_SHOW);
@@ -570,6 +671,12 @@ static LRESULT CALLBACK windowProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_ENDED:
         onEnded((DWORD)wp);
+        return 0;
+    case WM_TIMER:
+        KillTimer(w, wp);
+        if (!quitting && !frontDoor) {
+            start(0, false);
+        }
         return 0;
     case WM_CLOSE: // --quit
         quit();
@@ -630,7 +737,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         }
         HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
         PostMessageW(other, WM_CLOSE, 0, 0);
-        return h && WaitForSingleObject(h, 45000) == WAIT_OBJECT_0 ? 0 : 1;
+        return h && WaitForSingleObject(h, 50000) == WAIT_OBJECT_0 ? 0 : 1;
     }
 
     wchar_t path[MAX_PATH * 4];

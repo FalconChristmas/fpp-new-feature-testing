@@ -270,7 +270,7 @@ SHORT="$(echo "$VERSION" | sed -E 's/^([0-9]+(\.[0-9x]+)*).*/\1/')"
 sed -e "s|@VERSION@|${SHORT:-0}|" -e "s|@BUILD@|${VERSION:-0}|" -e "s|@MINOS@|$MINOS|" "$HERE/Info.plist" > "$C/Info.plist"
 # shellcheck disable=SC2086 # ARCHFLAGS is a list of flags
 clang -fobjc-arc -O2 -Wl,-headerpad_max_install_names -mmacosx-version-min="$MINOS" $ARCHFLAGS \
-    -framework Cocoa -o "$C/MacOS/FPP" "$HERE/Launcher.m"
+    -framework Cocoa -framework ServiceManagement -o "$C/MacOS/FPP" "$HERE/Launcher.m"
 
 # The icon: the web UI's app-icon.svg, which fills its 96x96 square, drawn
 # on macOS's icon grid (an 824-point body centred on a 1024 canvas) by

@@ -26,6 +26,7 @@
 // the front door --port N, and it saves N there.
 
 #import <Cocoa/Cocoa.h>
+#import <ServiceManagement/ServiceManagement.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <signal.h>
@@ -52,7 +53,19 @@
 @property(assign) int previousPort;
 // The port the front door could not have at startup, and who has it.
 @property(strong) NSString* portNote;
+@property(strong) NSButton* loginBox;
+@property(strong) NSButton* remoteBox;
+@property(assign) BOOL atLogin; // started by macOS as the user logged in
+// The front door ended by itself: how often in a row, and when it started.
+@property(assign) int crashes;
+@property(strong) NSDate* startedAt;
 @end
+
+// fpp-app.log is kept to about this size, with the one before it as .1.
+static const unsigned long long LOG_SIZE = 5000000;
+// A front door that ends by itself is started again, but not for ever when it
+// can't stay up a minute.
+static const int CRASHES_ALLOWED = 5;
 
 // Whether this Mac lets us listen on port on every address, as the front
 // door does (IPv4, and IPv6 where there is any).
@@ -163,18 +176,33 @@ static int portOf(NSString* url) {
     return env;
 }
 
+// Opens fpp-app.log at its end; one that has grown large is put aside first.
+- (void)openLog {
+    NSFileManager* fm = [NSFileManager defaultManager];
+    NSString* file = [self.media stringByAppendingPathComponent:@"logs/fpp-app.log"];
+    if ([[fm attributesOfItemAtPath:file error:nil] fileSize] > LOG_SIZE) {
+        rename(file.fileSystemRepresentation, [file stringByAppendingString:@".1"].fileSystemRepresentation);
+    }
+    if (![fm fileExistsAtPath:file]) {
+        [fm createFileAtPath:file contents:nil attributes:nil];
+    }
+    self.log = [NSFileHandle fileHandleForWritingAtPath:file];
+    [self.log seekToEndOfFile];
+}
+
+- (void)applicationWillFinishLaunching:(NSNotification*)note {
+    NSAppleEventDescriptor* event = [[NSAppleEventManager sharedAppleEventManager] currentAppleEvent];
+    self.atLogin = event.eventID == kAEOpenApplication &&
+                   [event paramDescriptorForKeyword:keyAEPropData].enumCodeValue == keyAELaunchedAsLogInItem;
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification*)note {
     self.media = [self defaultMedia];
     self.lastLines = [NSMutableString string];
     NSFileManager* fm = [NSFileManager defaultManager];
     [fm createDirectoryAtPath:[self.media stringByAppendingPathComponent:@"logs"] withIntermediateDirectories:YES attributes:nil error:nil];
     [fm createDirectoryAtPath:[self.media stringByAppendingPathComponent:@"cache"] withIntermediateDirectories:YES attributes:nil error:nil];
-    NSString* logFile = [self.media stringByAppendingPathComponent:@"logs/fpp-app.log"];
-    if (![fm fileExistsAtPath:logFile]) {
-        [fm createFileAtPath:logFile contents:nil attributes:nil];
-    }
-    self.log = [NSFileHandle fileHandleForWritingAtPath:logFile];
-    [self.log seekToEndOfFile];
+    [self openLog];
 
     // SIGTERM (logout, launchctl, kill) quits as the menu's Quit does, so
     // fppd is stopped cleanly rather than left to notice we are gone.
@@ -203,7 +231,7 @@ static int portOf(NSString* url) {
     self.item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     self.item.button.title = @"FPP";
     [self buildMenu];
-    [self start:0 open:[self openBrowser]];
+    [self start:0 open:[self openBrowser] && !self.atLogin];
 }
 
 // OpenBrowser (default YES): open the UI in the browser once it is up.
@@ -244,7 +272,12 @@ static int portOf(NSString* url) {
     if (data.length == 0) {
         return;
     }
-    [self.log writeData:data];
+    @synchronized(self) {
+        [self.log writeData:data];
+        if (self.log.offsetInFile > LOG_SIZE) {
+            [self openLog];
+        }
+    }
     NSString* text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
     dispatch_async(dispatch_get_main_queue(), ^{
         [self.lastLines appendString:text];
@@ -311,6 +344,10 @@ static int portOf(NSString* url) {
     if (open) {
         [args addObject:@"--open"];
     }
+    // AllowRemote (default NO): answer other computers, not only this one.
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"AllowRemote"]) {
+        [args addObject:@"--allow-remote"];
+    }
     self.requestedPort = port;
     self.lastLines = [NSMutableString string];
     task.arguments = args;
@@ -338,7 +375,36 @@ static int portOf(NSString* url) {
         return;
     }
     self.task = task;
+    self.startedAt = [NSDate date];
     [self buildMenu];
+}
+
+// The front door ended by itself: start it again (it ends what the one before
+// it left running, and starts fppd), a little later each time.  NO when it
+// never came up or keeps ending.
+- (BOOL)startAgain:(NSTask*)t {
+    if (!self.url && self.crashes == 0) {
+        return NO;
+    }
+    if (-[self.startedAt timeIntervalSinceNow] >= 60) {
+        self.crashes = 0;
+    }
+    if (++self.crashes > CRASHES_ALLOWED) {
+        return NO;
+    }
+    int wait = 1 << (self.crashes - 1);
+    NSString* line = [NSString stringWithFormat:@"FPP.app: fpp-frontdoor ended by itself (%@ %d); starting it again in %d s\n",
+                                                t.terminationReason == NSTaskTerminationReasonUncaughtSignal ? @"signal" : @"exit",
+                                                t.terminationStatus, wait];
+    [self logData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+    self.url = nil;
+    [self buildMenu];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, wait * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (!self.quitting && !self.task) {
+            [self start:0 open:NO];
+        }
+    });
+    return YES;
 }
 
 - (void)frontDoorEnded:(NSTask*)t {
@@ -369,8 +435,11 @@ static int portOf(NSString* url) {
         [self start:self.previousPort open:[self openBrowser]];
         return;
     }
-    // It stopped on its own: say why (its last lines name the reason, such as
-    // FPP already running for this folder or no free port) and quit.
+    if ([self startAgain:t]) {
+        return;
+    }
+    // It can't run: say why (its last lines name the reason, such as FPP
+    // already running for this folder or no free port) and quit.
     NSString* why = [self.lastLines stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSArray* lines = [why componentsSeparatedByString:@"\n"];
     if (lines.count > 6) {
@@ -413,7 +482,7 @@ static int portOf(NSString* url) {
 
 - (void)showSettings:(id)sender {
     if (!self.settings) {
-        NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 440, 210)
+        NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 440, 306)
                                                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
                                                     backing:NSBackingStoreBuffered
                                                       defer:NO];
@@ -422,9 +491,9 @@ static int portOf(NSString* url) {
         NSView* v = w.contentView;
 
         NSTextField* portLabel = [NSTextField labelWithString:@"Web UI port:"];
-        portLabel.frame = NSMakeRect(20, 166, 100, 20);
+        portLabel.frame = NSMakeRect(20, 262, 100, 20);
         [v addSubview:portLabel];
-        self.portField = [[NSTextField alloc] initWithFrame:NSMakeRect(124, 164, 80, 24)];
+        self.portField = [[NSTextField alloc] initWithFrame:NSMakeRect(124, 260, 80, 24)];
         NSNumberFormatter* f = [[NSNumberFormatter alloc] init];
         f.allowsFloats = NO;
         f.minimum = @1;
@@ -436,11 +505,24 @@ static int portOf(NSString* url) {
         [v addSubview:self.portField];
         [v addSubview:[self label:@"80 is the usual port. If another web server on this Mac (such as macOS's own Apache) "
                                   @"has it, pick another, such as 8080; other players and your browser then reach FPP there."
-                            frame:NSMakeRect(20, 106, 400, 52)]];
+                            frame:NSMakeRect(20, 202, 400, 52)]];
 
         self.openBrowserBox = [NSButton checkboxWithTitle:@"Open FPP in the browser when it starts" target:nil action:nil];
-        self.openBrowserBox.frame = NSMakeRect(18, 78, 400, 20);
+        self.openBrowserBox.frame = NSMakeRect(18, 174, 400, 20);
         [v addSubview:self.openBrowserBox];
+
+        self.loginBox = [NSButton checkboxWithTitle:@"Start FPP when I log in to this Mac" target:nil action:nil];
+        self.loginBox.frame = NSMakeRect(18, 150, 400, 20);
+        if (@available(macOS 13.0, *)) {
+            [v addSubview:self.loginBox];
+        }
+
+        self.remoteBox = [NSButton checkboxWithTitle:@"Let other computers and phones use this FPP" target:nil action:nil];
+        self.remoteBox.frame = NSMakeRect(18, 126, 400, 20);
+        [v addSubview:self.remoteBox];
+        [v addSubview:[self label:@"Needed for FPP Connect and for other players. Anyone on your network can then control it, "
+                                  @"unless you set a UI password in FPP's settings."
+                            frame:NSMakeRect(38, 88, 382, 34)]];
 
         self.settingsNote = [self label:@"" frame:NSMakeRect(20, 44, 400, 30)];
         self.settingsNote.textColor = [NSColor systemRedColor];
@@ -460,7 +542,11 @@ static int portOf(NSString* url) {
     int current = portOf(self.url) ?: [self savedPort];
     self.portField.stringValue = [NSString stringWithFormat:@"%d", current];
     self.openBrowserBox.state = [self openBrowser] ? NSControlStateValueOn : NSControlStateValueOff;
+    self.remoteBox.state = [[NSUserDefaults standardUserDefaults] boolForKey:@"AllowRemote"] ? NSControlStateValueOn : NSControlStateValueOff;
     self.settingsNote.stringValue = self.portNote ?: @"";
+    if (@available(macOS 13.0, *)) {
+        self.loginBox.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+    }
     [NSApp activateIgnoringOtherApps:YES];
     [self.settings makeKeyAndOrderFront:nil];
     [self.settings makeFirstResponder:self.portField];
@@ -483,8 +569,26 @@ static int portOf(NSString* url) {
     if (open != [self openBrowser]) {
         [[NSUserDefaults standardUserDefaults] setBool:open forKey:@"OpenBrowser"];
     }
+    if (@available(macOS 13.0, *)) {
+        SMAppService* login = SMAppService.mainAppService;
+        BOOL on = self.loginBox.state == NSControlStateValueOn;
+        if (on != (login.status == SMAppServiceStatusEnabled)) {
+            NSError* error = nil;
+            if (!(on ? [login registerAndReturnError:&error] : [login unregisterAndReturnError:&error])) {
+                self.settingsNote.stringValue = login.status == SMAppServiceStatusRequiresApproval
+                    ? @"Allow FPP in System Settings, General, Login Items."
+                    : [NSString stringWithFormat:@"macOS would not change that: %@", error.localizedDescription];
+                return;
+            }
+        }
+    }
+    BOOL remote = self.remoteBox.state == NSControlStateValueOn;
+    BOOL remoteChanged = remote != [[NSUserDefaults standardUserDefaults] boolForKey:@"AllowRemote"];
+    if (remoteChanged) {
+        [[NSUserDefaults standardUserDefaults] setBool:remote forKey:@"AllowRemote"];
+    }
     [self.settings orderOut:nil];
-    if (port == current || !self.task) {
+    if ((port == current && !remoteChanged) || !self.task) {
         return;
     }
     // The front door saves the new port as HTTPPort once it is listening.
@@ -497,7 +601,8 @@ static int portOf(NSString* url) {
 }
 
 // Quitting stops the front door, which stops fppd and php-fpm on its way out
-// (up to 20 s for an fppd that won't stop); the app goes when it has.
+// (up to 20 s for an fppd that won't stop, and 10 for the plugins' scripts);
+// the app goes when it has.
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)app {
     self.quitting = YES;
     if (!self.task || !self.task.running) {
@@ -505,7 +610,7 @@ static int portOf(NSString* url) {
     }
     [self.task terminate];
     NSTask* t = self.task;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         if (t.running) {
             kill(t.processIdentifier, SIGKILL);
         }

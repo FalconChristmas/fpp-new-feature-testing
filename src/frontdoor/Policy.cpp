@@ -11,6 +11,7 @@
  */
 
 #include "Policy.h"
+#include "Bcrypt.h"
 
 #include <drogon/utils/Utilities.h>
 #include <trantor/utils/Utilities.h>
@@ -327,10 +328,12 @@ bool passwordMatches(const std::string& password, const std::string& hash) {
     const char* out = crypt_r(password.c_str(), hash.c_str(), &data);
     return out && hash == out;
 #elif defined(PLATFORM_WINDOWS)
-    // No crypt() at all: only {SHA} hashes can match.
-    return false;
+    return bcryptMatches(password, hash);
 #else
-    // macOS's crypt() has DES only: a bcrypt hash never matches here.
+    if (hash[0] == '$') {
+        return bcryptMatches(password, hash);
+    }
+    // macOS's crypt() has DES only.
     static std::mutex cryptLock;
     std::lock_guard<std::mutex> l(cryptLock);
     const char* out = crypt(password.c_str(), hash.c_str());

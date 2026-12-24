@@ -344,6 +344,7 @@ fpp_program(fpp-crashreport
 target_link_libraries(fpp-crashreport version)
 
 fpp_program(fpp-frontdoor
+    frontdoor/Bcrypt.cpp
     frontdoor/Compress.cpp
     frontdoor/Desktop.cpp
     frontdoor/FrontDoor.cpp
