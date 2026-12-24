@@ -12,8 +12,8 @@
 
 // The parts of mDNS that do not depend on which library is doing the talking:
 // the service name, what counts as a newly discovered host, and what is done
-// with one.  The library-specific halves are in MDNSBackendAvahi.cpp and
-// MDNSBackendBonjour.cpp; MDNSBackend.h picks between them.
+// with one.  The library-specific halves are in MDNSBackendAvahi.cpp,
+// MDNSBackendBonjour.cpp and win32/MDNSBackendWindows.cpp; MDNSBackend.h picks between them.
 
 #include "fpp-pch.h"
 
@@ -38,8 +38,10 @@
 #include <vector>
 #ifdef PLATFORM_OSX
 #include <net/if_dl.h>
-#include <ifaddrs.h>
 #endif
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <ifaddrs.h>
 
 MDNSManager MDNSManager::INSTANCE;
 
@@ -55,6 +57,7 @@ MDNSManager::~MDNSManager() {
 // key off the field being there.  Both backends advertise the same record, and
 // finding the address is a per-platform job rather than a per-library one, so
 // it lives here rather than in either backend.
+#ifndef PLATFORM_WINDOWS // MDNSBackendWindows.cpp has it
 std::string MDNSPrimaryMacAddress() {
 #ifdef PLATFORM_OSX
     // There is no /sys on macOS, and the interface list is long: a Mac readily
@@ -162,6 +165,27 @@ std::string MDNSPrimaryMacAddress() {
     return flat;
 #endif
 }
+#endif
+
+bool MDNSIsOwnAddress(const std::string& ip) {
+    bool mine = false;
+    struct ifaddrs* ifap = nullptr;
+    if (getifaddrs(&ifap) != 0) {
+        return false;
+    }
+    for (struct ifaddrs* ifa = ifap; ifa && !mine; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) {
+            continue;
+        }
+        char buf[INET_ADDRSTRLEN] = { 0 };
+        auto* sin = (struct sockaddr_in*)ifa->ifa_addr;
+        if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)) && ip == buf) {
+            mine = true;
+        }
+    }
+    freeifaddrs(ifap);
+    return mine;
+}
 
 // ── MDNSManager implementation ──────────────────────────────────────────
 
@@ -185,7 +209,7 @@ void MDNSManager::Cleanup() {
     StopBackend();
 }
 
-#if !HAVE_AVAHI && !HAVE_BONJOUR
+#if !HAVE_AVAHI && !HAVE_BONJOUR && !HAVE_WINDNS
 // Neither library is present.  Discovery still works through the MultiSync
 // ping and the HTTP scan; only the mDNS half is missing.  These are the same
 // entry points the real backends define, so the link is satisfied either way.

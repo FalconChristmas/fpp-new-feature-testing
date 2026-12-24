@@ -267,6 +267,9 @@ struct ifaddrs {
     void* ifa_data;
 };
 int getifaddrs(struct ifaddrs** out);
+// Calls `changed` on a thread of Windows' own after any address or interface
+// change, for as long as the process runs.
+int fpp_watch_network(void (*changed)(void)); // 0 if it could not
 void freeifaddrs(struct ifaddrs* ifa);
 unsigned int fpp_if_nametoindex(const char* name);
 char* fpp_if_indextoname(unsigned int index, char* name);

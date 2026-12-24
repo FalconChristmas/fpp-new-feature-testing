@@ -40,6 +40,7 @@ public:
 
 private:
     void callCallbacks(NetEventType, int, const std::string& n);
+    void checkAddresses(); // not used on Linux, where netlink says what changed
     // Guards `callbacks` against concurrent access: register/remove run on the
     // main thread (channel-output Init/Close, MultiSync setup) while dispatch
     // runs on the netlink/epoll thread.  Held across dispatch so removeCallback

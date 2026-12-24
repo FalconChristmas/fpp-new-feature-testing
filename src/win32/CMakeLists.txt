@@ -214,6 +214,7 @@ fpp_program(fppd
     MultiSync.cpp
     NetworkController.cpp
     NetworkMonitor.cpp
+    win32/MDNSBackendWindows.cpp
     OutputMonitor.cpp
     overlays/PixelOverlay.cpp
     overlays/PixelOverlayEffects.cpp
@@ -290,6 +291,7 @@ fpp_program(fppd
 )
 target_sources(fppd PRIVATE ${PLUGIN_SOURCES})
 target_link_libraries(fppd
+    dnsapi
     gstreamer-1.0 gstbase-1.0 gstapp-1.0 gstnet-1.0 gstaudio-1.0 gstvideo-1.0 gstpbutils-1.0
     gstrtp-1.0 gstrtsp-1.0 gstrtspserver-1.0 gstsdp-1.0 gobject-2.0 glib-2.0 gio-2.0
     curl z tag ssl crypto drogon trantor jsoncpp mosquitto zstd libusb-1.0

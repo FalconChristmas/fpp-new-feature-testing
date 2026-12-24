@@ -20,6 +20,16 @@
 #endif
 #include <net/if.h>
 #include <sys/socket.h>
+#ifdef PLATFORM_OSX
+#include <net/route.h>
+#endif
+#ifndef __linux__
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <set>
+#endif
 #include <cstring>
 #include <map>
 #include <string>
@@ -61,7 +71,98 @@ static bool linkStateChanged(int index, unsigned flags, bool deleted) {
 }
 #endif
 
+#ifndef __linux__
+// Neither macOS nor Windows says what changed in a form worth relying on, only
+// that something did, so the addresses are compared with those of last time.
+// Only Init() and the main loop touch these.
+static std::set<std::pair<std::string, std::string>> s_addresses; // interface, IPv4 address
+
+static bool readAddresses(std::set<std::pair<std::string, std::string>>& out) {
+    struct ifaddrs* ifap = nullptr;
+    if (getifaddrs(&ifap) != 0) {
+        return false;
+    }
+    for (struct ifaddrs* ifa = ifap; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET || !ifa->ifa_name || !(ifa->ifa_flags & IFF_UP)) {
+            continue;
+        }
+        char buf[INET_ADDRSTRLEN] = { 0 };
+        if (inet_ntop(AF_INET, &((struct sockaddr_in*)ifa->ifa_addr)->sin_addr, buf, sizeof(buf))) {
+            out.emplace(ifa->ifa_name, buf);
+        }
+    }
+    freeifaddrs(ifap);
+    return true;
+}
+
+void NetworkMonitor::checkAddresses() {
+    std::set<std::pair<std::string, std::string>> now;
+    if (!readAddresses(now) || now == s_addresses) {
+        return;
+    }
+    std::set<std::string> lost;
+    std::set<std::string> gained;
+    for (auto& a : s_addresses) {
+        if (!now.contains(a)) {
+            LogInfo(VB_GENERAL, "Network address %s removed from %s\n", a.second.c_str(), a.first.c_str());
+            lost.insert(a.first);
+        }
+    }
+    for (auto& a : now) {
+        if (!s_addresses.contains(a)) {
+            LogInfo(VB_GENERAL, "Network address %s added to %s\n", a.second.c_str(), a.first.c_str());
+            gained.insert(a.first);
+        }
+    }
+    s_addresses = std::move(now);
+    // As on Linux: ahead of the callbacks, so that none of them resolves a
+    // name against a cache filled on the old network.
+    FlushHostResolveCache();
+    // Lost ones first: the listeners read the addresses there are now, so an
+    // interface that swapped one for another is left with the new one.
+    for (auto& name : lost) {
+        callCallbacks(NetEventType::DEL_ADDR, 0, name);
+    }
+    for (auto& name : gained) {
+        callCallbacks(NetEventType::NEW_ADDR, 1, name);
+    }
+}
+#endif
+
 void NetworkMonitor::Init(std::map<int, std::function<bool(int)>>& callbacks) {
+#ifndef __linux__
+#ifdef PLATFORM_WINDOWS
+    // Windows calls back on a thread of its own; a byte through this brings it
+    // to the main loop.  Never closed: the calls go on until fppd is gone.
+    static int wake[2] = { -1, -1 };
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, wake) != 0) {
+        LogWarn(VB_GENERAL, "Could not watch for network changes: %s\n", strerror(errno));
+        return;
+    }
+    fcntl(wake[0], F_SETFL, O_NONBLOCK);
+    fcntl(wake[1], F_SETFL, O_NONBLOCK);
+    int fd = wake[0];
+    if (!fpp_watch_network([]() { send(wake[1], "n", 1, 0); })) {
+        LogWarn(VB_GENERAL, "Windows won't report network changes\n");
+    }
+#else
+    int fd = OpenSocket(PF_ROUTE, SOCK_RAW, AF_INET);
+    if (fd < 0) {
+        LogWarn(VB_GENERAL, "Could not watch for network changes: %s\n", strerror(errno));
+        return;
+    }
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+#endif
+    // After the watch has started, so that no change falls between the two.
+    readAddresses(s_addresses);
+    callbacks[fd] = [fd, this](int) {
+        char buf[4096];
+        while (recv(fd, buf, sizeof(buf), 0) > 0) {
+        }
+        checkAddresses();
+        return false;
+    };
+#endif
 #ifdef __linux__
     int nl_socket = OpenSocket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
     if (nl_socket < 0) {

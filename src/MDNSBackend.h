@@ -21,7 +21,15 @@
 // is the one to use: the compat shim supports a subset and needs its own
 // -ldns_sd.  macOS has Bonjour in the SDK and in libSystem, so it needs no
 // package and no extra link flag.
-#if __has_include(<avahi-client/client.h>)
+//
+// Windows has mDNS in its DNS client service, through <windns.h>.
+#define HAVE_WINDNS 0
+#if defined(PLATFORM_WINDOWS)
+#undef HAVE_WINDNS
+#define HAVE_WINDNS 1
+#define HAVE_AVAHI 0
+#define HAVE_BONJOUR 0
+#elif __has_include(<avahi-client/client.h>)
 #define HAVE_AVAHI 1
 #define HAVE_BONJOUR 0
 #elif __has_include(<dns_sd.h>)
@@ -39,3 +47,10 @@
 // in MDNSManager.cpp because both backends advertise the same record and the
 // way to find it is per-platform, not per-library.
 std::string MDNSPrimaryMacAddress();
+
+// True when `ip` belongs to this machine.  Bonjour and Windows resolve our own
+// advertisement to our real address rather than to loopback the way Avahi
+// does, so without this we would discover ourselves on every browse and hand
+// MultiSync a remote that is really us.  The loopback check in
+// HandleResolveIP() does not catch it.
+bool MDNSIsOwnAddress(const std::string& ip);

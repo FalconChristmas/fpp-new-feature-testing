@@ -74,31 +74,6 @@ public:
     int httpPort = 0;
 };
 
-// True when `ip` belongs to this machine.  Bonjour resolves our own
-// advertisement to our real address rather than to loopback the way Avahi
-// does, so without this we would discover ourselves on every browse and hand
-// MultiSync a remote that is really us.  The loopback check in
-// HandleResolveIP() does not catch it.
-static bool isOwnAddress(const std::string& ip) {
-    bool mine = false;
-    struct ifaddrs* ifap = nullptr;
-    if (getifaddrs(&ifap) != 0) {
-        return false;
-    }
-    for (struct ifaddrs* ifa = ifap; ifa && !mine; ifa = ifa->ifa_next) {
-        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) {
-            continue;
-        }
-        char buf[INET_ADDRSTRLEN] = { 0 };
-        auto* sin = (struct sockaddr_in*)ifa->ifa_addr;
-        if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)) && ip == buf) {
-            mine = true;
-        }
-    }
-    freeifaddrs(ifap);
-    return mine;
-}
-
 // Drop a finished operation: unhook its socket, free the ref, forget it.
 // Safe to call from inside that socket's own callback -- EPollManager copies a
 // callback out of its map before invoking it precisely so a callback may
@@ -184,7 +159,7 @@ static void DNSSD_API addrinfo_callback(DNSServiceRef ref, DNSServiceFlags flags
         auto* sin = (const struct sockaddr_in*)address;
         if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) {
             std::string ip = buf;
-            if (isOwnAddress(ip)) {
+            if (MDNSIsOwnAddress(ip)) {
                 LogDebug(VB_SYNC, "MDNS ignoring our own advertisement at %s\n", ip.c_str());
             } else {
                 op->mgr->HandleResolveIP(ip, op->isWled, op->httpPort);

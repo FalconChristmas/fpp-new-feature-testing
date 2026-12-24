@@ -997,6 +997,11 @@ int getifaddrs(struct ifaddrs** out) {
             continue;
         }
         for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
+            if (u->Address.lpSockaddr->sa_family == AF_INET && (u->DadState == IpDadStateTentative || u->DadState == IpDadStateDuplicate)) {
+                // Still being checked for being taken, or taken: nothing can
+                // bind to it.
+                continue;
+            }
             Entry* e = (Entry*)calloc(1, sizeof(Entry));
             if (!e) {
                 freeifaddrs(*out);
@@ -1040,6 +1045,17 @@ void freeifaddrs(struct ifaddrs* ifa) {
         free(ifa); // the first member of its Entry
         ifa = next;
     }
+}
+static void (*networkChanged)() = nullptr;
+int fpp_watch_network(void (*changed)()) {
+    networkChanged = changed;
+    static HANDLE addresses = nullptr;
+    static HANDLE interfaces = nullptr;
+    DWORD a = NotifyUnicastIpAddressChange(
+        AF_INET, [](PVOID, PMIB_UNICASTIPADDRESS_ROW, MIB_NOTIFICATION_TYPE) { networkChanged(); }, nullptr, FALSE, &addresses);
+    DWORD i = NotifyIpInterfaceChange(
+        AF_INET, [](PVOID, PMIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE) { networkChanged(); }, nullptr, FALSE, &interfaces);
+    return a == NO_ERROR && i == NO_ERROR;
 }
 // By friendly name, to match getifaddrs(); Windows' own versions of these two
 // use another name for the same adapter ("ethernet_32769").
