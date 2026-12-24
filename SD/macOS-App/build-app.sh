@@ -216,6 +216,15 @@ exit 128
 GIT
 chmod 755 "$R/bin/git"
 
+# The licenses of the programs in bin, which have to come along with them, as
+# has the source of the GPL and LGPL ones.
+if [ -n "$DEPS" ] && [ -d "$DEPS/licenses" ]; then
+    cp -R "$DEPS/licenses" "$R/"
+    if [ -d "$DEPS/GStreamer.framework/Versions/1.0/share/licenses" ]; then
+        cp -R "$DEPS/GStreamer.framework/Versions/1.0/share/licenses" "$R/licenses/gstreamer"
+    fi
+fi
+
 # --- GStreamer ---------------------------------------------------------------
 # The plugins fppd's pipelines use: playback, decoding, conversion, audio
 # and video output, network sources.  Not all 270-odd Homebrew ships, which
