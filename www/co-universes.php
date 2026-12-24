@@ -246,7 +246,7 @@ if (file_exists(__DIR__ . "/fppdefines.php")) {
 									<th aria-label='Per-controller pacing rate override' <? if ($uiLevel < 1) { ?>
 											style="display:none;" <? } ?>>Pacing <span data-bs-toggle='tooltip'
 											data-bs-html='true' data-bs-placement='auto'
-											data-bs-title='Maximum rate data is sent to this unicast controller. Default uses the global Pacing setting above; override it for a mix of controllers (e.g. a slower ESP32 vs. a gigabit FPP instance). Only applies to unicast outputs on an interface with the fq qdisc.'><i
+											data-bs-title='Maximum rate data is sent to this unicast controller. Default uses the global Pacing setting above; override it for a mix of controllers (e.g. a slower ESP32 vs. a gigabit FPP instance). Only applies to unicast outputs.'><i
 												class="fas fa-gauge-high"></i></span></th>
 									<th aria-label='Monitor controller'>Monitor <span data-bs-toggle='tooltip'
 											data-bs-html='true' data-bs-placement='auto'

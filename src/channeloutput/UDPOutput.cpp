@@ -41,6 +41,7 @@
 #include "../settings.h"
 
 #include "UDPOutput.h"
+#include "UDPPacer.h"
 #include "ChannelOutputSetup.h"
 #include "ping.h"
 
@@ -250,6 +251,17 @@ static std::string egressInterfaceFor(in_addr_t dest) {
 }
 #endif
 
+// Whether fppd paces the packets itself.  FPP_USERSPACE_PACING=1 has it do so
+// on Linux as well, for the tests.
+static bool pacesInUserSpace() {
+#ifdef __linux__
+    const char* v = getenv("FPP_USERSPACE_PACING");
+    return v && *v == '1';
+#else
+    return true;
+#endif
+}
+
 // Sites that log a failed send.  A destination that is persistently behind
 // fails every frame, and logging each one wrote 1.4 million lines (360MB of
 // fppd.log) on one player, so each site logs a destination at most once per
@@ -292,6 +304,17 @@ public:
     // decision is re-attempted periodically (pacedCheckCountdown frames).
     bool paced = false;
     bool pacedChecked = false;
+    // set when UDPPacer does the pacing, instead of the kernel
+    std::shared_ptr<UDPPacer> pacer;
+    // Its queue is let go of before a socket in it is closed.
+    void stopPacing() {
+        if (pacer) {
+            pacer->remove(this);
+            pacer.reset();
+        }
+        paced = false;
+        pacedRate = 0;
+    }
     // an ordinary socket stands in for one on the ArtNet port, which could
     // not be opened (UDPOutput::createSocketFor); frame thread only
     bool artnetFallback = false;
@@ -376,6 +399,7 @@ static void ClearPacingBudgetWarning(SendSocketInfo* si) {
 // sees every record go.
 SendSocketInfo::~SendSocketInfo() {
     ClearPacingBudgetWarning(this);
+    stopPacing();
     if (!preventClose) {
         for (int x : sockets) {
             close(x);
@@ -695,13 +719,17 @@ void UDPOutput::InstallFQIfMissing(const std::string& dev) {
 // unpaced until fppd restarted.  The rates are set before the flag, which
 // the frame thread reads without socketMutex.
 bool UDPOutput::EnablePacing() {
-#ifdef __linux__
     if (pacingEnabled) {
         return true;
     }
-    if (!pacingWanted || !anyEthernetHasFQ(outInterface)) {
+    if (!pacingWanted) {
         return false;
     }
+#ifdef __linux__
+    if (!pacer && !anyEthernetHasFQ(outInterface)) {
+        return false;
+    }
+#endif
     // 0 when the global rate is Disabled: destinations without an
     // override then stay unpaced while overridden ones still get capped
     pacingRate = pacingMbpsConfig > 0 ? (unsigned int)(pacingMbpsConfig * 1000000ULL / 8) : 0;
@@ -722,9 +750,15 @@ bool UDPOutput::EnablePacing() {
                 (int)perDestPacingRate.size());
     }
     return true;
-#else
-    return false;
-#endif
+}
+
+unsigned int UDPOutput::pacingRateFor(in_addr_t dest) const {
+    // per-destination rate override (e.g. a slower cap for an ESP32-class
+    // controller, or a faster one for a gigabit FPP instance), or the global
+    // pacingRate.  ~0U means the controller was explicitly set to unpaced.
+    auto it = perDestPacingRate.find(dest);
+    unsigned int rate = it != perDestPacingRate.end() ? it->second : pacingRate;
+    return rate == ~0U ? 0 : rate;
 }
 
 int UDPOutput::Init(Json::Value config) {
@@ -755,6 +789,9 @@ int UDPOutput::Init(Json::Value config) {
                 ArtNetOutputData* an = new ArtNetOutputData(s);
                 an->sendSync = artNetSync;
                 an->perDestSocket = artNetPerDest;
+                if (!artNetPerDest && type == 3 && an->valid && an->active) {
+                    artnetSharedDests.insert(an->anAddress.sin_addr.s_addr);
+                }
                 if (artNetPerDest && type == 3 && an->valid && an->active) {
                     artnetPortKeys.insert(an->anAddress.sin_addr.s_addr);
                 }
@@ -853,10 +890,9 @@ int UDPOutput::Init(Json::Value config) {
         }
     }
 
-#ifdef __linux__
-    // Kernel-level packet pacing.  Bursting a full frame at line rate overruns
-    // switch buffers on the 1G->100M speed mismatch to most pixel controllers
-    // and the drops are silent.  With the fq qdisc installed (fppinit does this
+    // Packet pacing: by UDPPacer on macOS and Windows, by the kernel on Linux.
+    // Bursting a full frame at line rate overruns switch buffers on the 1G->100M
+    // speed mismatch to most pixel controllers and the drops are silent.  With the fq qdisc installed (fppinit does this
     // at boot), SO_MAX_PACING_RATE lets the kernel clock each destination's
     // packets out at a rate the far end can actually absorb.
     // pacing rate lives in the outputs config (hot-reloadable with the rest
@@ -875,10 +911,15 @@ int UDPOutput::Init(Json::Value config) {
     }
     pacingMbpsConfig = pacingMbps;
     pacingWanted = pacingMbps > 0 || anyPerDestPacing;
+    if (pacingWanted && pacesInUserSpace()) {
+        pacer = std::make_shared<UDPPacer>();
+        EnablePacing();
+    }
+#ifdef __linux__
     // a reload re-reads the qdiscs, and warms the cache here on the main
     // thread rather than in the first frame
     clearFQCache();
-    if (pacingWanted) {
+    if (pacingWanted && !pacer) {
         // fppinit only installs fq at boot, and only on interfaces that had an
         // address by then - on a DHCP player, usually none: the lease comes
         // seconds later.  So install it here where it is missing, and again
@@ -896,7 +937,7 @@ int UDPOutput::Init(Json::Value config) {
             LogInfo(VB_CHANNELOUT, "UDP output pacing requested but %s does not have the fq qdisc, using buffer drain pacing until a show port has it\n",
                     outInterface.c_str());
         }
-    } else {
+    } else if (!pacer) {
         LogInfo(VB_CHANNELOUT, "UDP output pacing disabled, using buffer drain pacing\n");
     }
 #endif
@@ -1044,6 +1085,10 @@ int UDPOutput::Init(Json::Value config) {
 }
 int UDPOutput::Close() {
     NetworkMonitor::INSTANCE.removeCallback(networkCallbackId);
+    if (pacer) {
+        // closing a socket the kernel paces doesn't lose the last frame either
+        pacer->drain(35);
+    }
     messages.clearMessages();
     messages.clearSockets();
     StopPinging();
@@ -1346,10 +1391,52 @@ static void flushBuffers(int socket, int msgs, int total) {
 #endif
 }
 
+#ifndef __linux__
+// Between two batches of an unpaced send.
+static void letStackFlush() {
+#ifdef PLATFORM_OSX
+    // no good way to check the socket buffer, so just sleep a bit to allow the
+    // stack to flush
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+#endif
+    // Windows refuses a packet its buffer has no room for, and its shortest
+    // sleep is long enough that one here halved the frame rate of a large show.
+}
+#endif
+
 constexpr int MSGS_PER_SENDMMSG = 8;
 // kernel-paced sockets take the whole frame in one call (kernel caps a single
 // sendmmsg at UIO_MAXIOV=1024 anyway)
 constexpr int PACED_MSGS_PER_SENDMMSG = 1024;
+
+// sendmmsg() for a destination UDPPacer paces.
+int UDPOutput::QueuePaced(unsigned int key, SendSocketInfo* socketInfo, int fd, struct mmsghdr* msgs, int count) {
+    int done = 0;
+    int err = 0;
+    for (; done < count && !err; done++) {
+        in_addr_t dest = key;
+        bool shared = key == ARTNET_MESSAGES_KEY;
+        if (shared) {
+            // one socket for many controllers, and for broadcast
+            dest = msgs[done].msg_hdr.msg_name ? ((struct sockaddr_in*)msgs[done].msg_hdr.msg_name)->sin_addr.s_addr : 0;
+        }
+        unsigned int rate = shared && !artnetSharedDests.count(dest) ? 0 : pacingRateFor(dest);
+        if (rate == 0) {
+            if (sendmsg(fd, &msgs[done].msg_hdr, MSG_DONTWAIT) < 0) {
+                err = errno;
+                break;
+            }
+        } else if (!socketInfo->pacer->queue(socketInfo, fd, dest, rate, msgs[done].msg_hdr) && !shared) {
+            err = errno;
+            break;
+        }
+        // A controller on the shared socket that is a queue behind loses the
+        // packet: waiting for it would hold up the others.
+    }
+    socketInfo->pacer->start();
+    errno = err;
+    return done ? done : (err ? -1 : 0);
+}
 int UDPOutput::SendMessages(unsigned int socketKey, SendSocketInfo* socketInfo, std::vector<struct mmsghdr>& sendmsgs) {
     errno = 0;
     struct mmsghdr* msgs = &sendmsgs[0];
@@ -1382,6 +1469,22 @@ int UDPOutput::SendMessages(unsigned int socketKey, SendSocketInfo* socketInfo, 
     // and skip the drain waits, the qdisc clocks packets out at the target rate
     const bool paced = socketInfo->paced;
     const int maxBatch = paced ? PACED_MSGS_PER_SENDMMSG : MSGS_PER_SENDMMSG;
+    auto sendBatch = [&](struct mmsghdr* m, int count) -> int {
+        if (socketInfo->pacer) {
+            return QueuePaced(socketKey, socketInfo, sendSocket, m, count);
+        }
+        return sendmmsg(sendSocket, m, count, MSG_DONTWAIT);
+    };
+    if (socketInfo->pacer) {
+        // the pacer's sends fail after the call that queued them: this frame
+        // reports the last one's, so that a controller that is gone is noticed
+        int err = socketInfo->pacer->takeError(socketInfo);
+        if (err) {
+            QueuePaced(socketKey, socketInfo, sendSocket, msgs, msgCount);
+            errno = err;
+            return 0;
+        }
+    }
 
     int outputCount = 0;
     if (blockingOutput && !paced) {
@@ -1407,7 +1510,7 @@ int UDPOutput::SendMessages(unsigned int socketKey, SendSocketInfo* socketInfo, 
             }
         }
     } else {
-        int oc = sendmmsg(sendSocket, msgs, std::min(msgCount, maxBatch), MSG_DONTWAIT);
+        int oc = sendBatch(msgs, std::min(msgCount, maxBatch));
         if (oc > 0) {
             outputCount += oc;
         }
@@ -1417,12 +1520,12 @@ int UDPOutput::SendMessages(unsigned int socketKey, SendSocketInfo* socketInfo, 
                 flushBuffers(sendSocket, outputCount, msgCount);
             }
 #else
-            // On OSX we have no good way to check the socket buffer, so just
-            // sleep a bit to allow the stack to flush
-            std::this_thread::sleep_for(std::chrono::microseconds(100));
+            if (!paced) {
+                letStackFlush();
+            }
 #endif
             int outMsgCnt = msgCount - outputCount;
-            oc = sendmmsg(sendSocket, &msgs[outputCount], std::min(outMsgCnt, maxBatch), MSG_DONTWAIT);
+            oc = sendBatch(&msgs[outputCount], std::min(outMsgCnt, maxBatch));
             while (oc > 0) {
                 outputCount += oc;
 #ifdef __linux__
@@ -1430,10 +1533,12 @@ int UDPOutput::SendMessages(unsigned int socketKey, SendSocketInfo* socketInfo, 
                     flushBuffers(sendSocket, outputCount, msgCount);
                 }
 #else
-                std::this_thread::sleep_for(std::chrono::microseconds(100));
+                if (!paced) {
+                    letStackFlush();
+                }
 #endif
                 outMsgCnt = msgCount - outputCount;
-                oc = sendmmsg(sendSocket, &msgs[outputCount], std::min(outMsgCnt, maxBatch), MSG_DONTWAIT);
+                oc = sendBatch(&msgs[outputCount], std::min(outMsgCnt, maxBatch));
             }
         }
     }
@@ -1498,7 +1603,7 @@ int UDPOutput::SendMessages(unsigned int socketKey, SendSocketInfo* socketInfo, 
             return outputCount;
         }
         errno = 0;
-        int oc = sendmmsg(sendSocket, &msgs[outputCount], msgCount - outputCount, MSG_DONTWAIT);
+        int oc = sendBatch(&msgs[outputCount], msgCount - outputCount);
         while (oc > 0) {
             // making progress: only consecutive attempts that get nothing
             // out count towards giving up.  A frame bigger than the socket
@@ -1512,8 +1617,9 @@ int UDPOutput::SendMessages(unsigned int socketKey, SendSocketInfo* socketInfo, 
             // same end of each.
             errCount = 0;
             outputCount += oc;
-            std::this_thread::sleep_for(std::chrono::microseconds(100));
-            oc = sendmmsg(sendSocket, &msgs[outputCount], msgCount - outputCount, MSG_DONTWAIT);
+            struct timespec ts = { 0, 100000 };
+            nanosleep(&ts, nullptr); // on Windows sleep_for() takes 1 to 2 ms
+            oc = sendBatch(&msgs[outputCount], msgCount - outputCount);
         }
     }
     return outputCount;
@@ -1701,6 +1807,13 @@ int UDPOutput::SendData(unsigned char* channelData) {
             t2 = clock.now();
         }
         if (doneWorkCount == total) {
+            if (pacer) {
+                // as below for what the kernel paces: sync goes after its data
+                auto late = messages.messages.lower_bound(LATE_MESSAGES_START);
+                if (std::any_of(late, messages.messages.end(), [](const auto& m) { return !m.second.empty(); })) {
+                    pacer->drain(35);
+                }
+            }
 #ifdef __linux__
             // now make sure the buffers are drained for the early packets so that they are
             // fully received before we send the late packets (sync or broadcast).
@@ -1961,6 +2074,21 @@ void UDPOutput::CheckLocalDrops() {
     lastTxDropped = txDropped;
     lastQdiscDropped = qdiscDropped;
     statBaselineValid = true;
+#else
+    // Only the pacer knows of drops here: those of packets the interface kept
+    // refusing.
+    uint64_t dropped = pacer ? pacer->dropped() : 0;
+    if (dropped > lastTxDropped) {
+        LogWarn(VB_CHANNELOUT, "Local packet drops since last check: %llu\n", (unsigned long long)(dropped - lastTxDropped));
+        if (!dropWarningActive) {
+            WarningHolder::AddWarning(LOCAL_DROP_WARNING_ID, LOCAL_DROP_WARNING);
+            dropWarningActive = true;
+        }
+    } else if (dropWarningActive) {
+        WarningHolder::RemoveWarning(LOCAL_DROP_WARNING_ID, LOCAL_DROP_WARNING);
+        dropWarningActive = false;
+    }
+    lastTxDropped = dropped;
 #endif
 }
 
@@ -2088,6 +2216,7 @@ std::shared_ptr<SendSocketInfo> UDPOutput::findOrCreateSocket(unsigned int socke
         // actually be had (createSocketFor without a fallback)
         int s = createSocketFor(socketKey);
         if (s >= 0) {
+            info->stopPacing();
             for (int x : info->sockets) {
                 close(x);
             }
@@ -2096,8 +2225,6 @@ std::shared_ptr<SendSocketInfo> UDPOutput::findOrCreateSocket(unsigned int socke
             info->artnetFallback = false;
             // a fresh socket: pace it from scratch
             info->pacedChecked = false;
-            info->paced = false;
-            info->pacedRate = 0;
         }
     }
     if (info->sockets.empty()) {
@@ -2108,6 +2235,21 @@ std::shared_ptr<SendSocketInfo> UDPOutput::findOrCreateSocket(unsigned int socke
             }
             info->sockets.push_back(s);
         }
+    }
+    if (pacer) {
+        if (!info->pacedChecked && !info->sockets.empty() && socketKey >= ARTNET_MESSAGES_KEY && socketKey < LATE_MESSAGES_START) {
+            info->pacedChecked = true;
+            unsigned int rate = socketKey == ARTNET_MESSAGES_KEY ? 0 : pacingRateFor((in_addr_t)socketKey);
+            if (rate || (socketKey == ARTNET_MESSAGES_KEY && !artnetSharedDests.empty())) {
+                info->pacer = pacer;
+                info->paced = true;
+                info->pacedRate = rate;
+            }
+        }
+        if (info->curSocket == -1) {
+            info->curSocket = 0;
+        }
+        return info;
     }
 #if !defined(PLATFORM_OSX) && defined(SO_MAX_PACING_RATE)
     // Pacing is only applied to unicast destination sockets: the key IS
@@ -2129,19 +2271,11 @@ std::shared_ptr<SendSocketInfo> UDPOutput::findOrCreateSocket(unsigned int socke
                 // startup the route may not exist yet (interface waiting on
                 // DHCP) and we want to try again later or on an address change
                 info->pacedChecked = true;
-                // per-destination rate override (e.g. a slower cap for an
-                // ESP32-class controller, or a faster one for a gigabit FPP
-                // instance) falls back to the global pacingRate.  ~0U in the
-                // map means the controller was explicitly set to unpaced.
-                unsigned int destRate = pacingRate;
-                auto rit = perDestPacingRate.find((in_addr_t)socketKey);
-                if (rit != perDestPacingRate.end()) {
-                    destRate = rit->second;
-                }
+                unsigned int destRate = pacingRateFor((in_addr_t)socketKey);
                 // pace only if this destination actually has a rate cap (a
                 // global/override rate that isn't 0 or explicitly-unpaced) AND
                 // the route egresses an fq interface
-                bool shouldPace = destRate != 0 && destRate != ~0U && interfaceHasFQ(iface);
+                bool shouldPace = destRate != 0 && interfaceHasFQ(iface);
                 if (shouldPace != info->paced) {
                     LogInfo(VB_CHANNELOUT, "UDP output to %s via %s is %s\n",
                             HexToIP(socketKey).c_str(), iface.c_str(),

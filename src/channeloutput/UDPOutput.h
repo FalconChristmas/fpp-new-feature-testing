@@ -41,6 +41,7 @@ typedef void CURLM;
 #define BROADCAST_MESSAGES_KEY 0xFFFFFFFF
 
 class SendSocketInfo;
+class UDPPacer;
 
 class UDPOutputMessages {
 public:
@@ -302,6 +303,15 @@ private:
     int pacingMbpsConfig = 0;
     bool pacingWanted = false;
     void InstallFQIfMissing(const std::string& dev);
+    // Paces in place of the kernel where it can't (UDPPacer.h); null where it
+    // does.  Set once, in Init().
+    std::shared_ptr<UDPPacer> pacer;
+    // controllers whose Art-Net goes out of the one shared ArtNet socket;
+    // built in Init(), read-only after
+    std::set<unsigned int> artnetSharedDests;
+    // The rate for a controller, in bytes/s; 0 for none.
+    unsigned int pacingRateFor(in_addr_t dest) const;
+    int QueuePaced(unsigned int key, SendSocketInfo* socketInfo, int fd, struct mmsghdr* msgs, int count);
     // destinations sent Art-Net from the ArtNet port on sockets of their own
     // (type 3, CreateArtNetSendSocket); built in Init(), read-only after
     std::set<unsigned int> artnetPortKeys;
