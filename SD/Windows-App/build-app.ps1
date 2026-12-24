@@ -55,6 +55,8 @@ Copy-Item "$tree\src\fpp-launcher.exe" "$app\FPP.exe"
 
 # --- programs and libraries ---------------------------------------------------
 CopyFiles @('busybox', 'ffmpeg', 'ffprobe', 'gm', 'jq' | ForEach-Object { "$Deps\bin\$_.exe" }) "$app\bin"
+# git, which plugins are installed and updated with.
+if (Test-Path "$Deps\git") { CopyTree "$Deps\git" "$app\git" }
 $php = 'php.exe', 'php-cgi.exe', 'php8.dll', 'license.txt'
 CopyFiles @($php | ForEach-Object { "$Deps\php\$_" }) "$app\php"
 # The extensions the front door's php.ini loads (startPhpCgi() in Desktop.cpp)
@@ -155,7 +157,8 @@ try {
         if ($e -notin $elements) { $bad += "GStreamer element $e" }
     }
     foreach ($c in @(@("$app\bin\ffmpeg.exe", '-version'), @("$app\bin\ffprobe.exe", '-version'), @("$app\bin\gm.exe", 'version'), @("$app\bin\jq.exe", '--version'),
-            @("$app\bin\busybox.exe", 'true'), @("$app\php\php.exe", '-n', '-v'), @("$app\fpp\src\fpp-frontdoor.exe", '--help'))) {
+            @("$app\git\cmd\git.exe", '--version'), @("$app\bin\busybox.exe", 'true'), @("$app\php\php.exe", '-n', '-v'), @("$app\fpp\src\fpp-frontdoor.exe", '--help'))) {
+        if (-not (Test-Path $c[0]) -and $c[0] -like '*\git.exe') { continue } # libraries without one
         & $c[0] $c[1..9] *> $null
         if ($LASTEXITCODE) { $bad += "$(Split-Path -Leaf $c[0]) (exit $LASTEXITCODE)" }
     }

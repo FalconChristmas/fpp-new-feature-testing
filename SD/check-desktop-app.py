@@ -15,6 +15,8 @@ Exits 0 when every check passed.  --logs FOLDER keeps the app's logs there.
 """
 
 import argparse
+import functools
+import http.server
 import json
 import os
 import re
@@ -23,6 +25,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -64,6 +67,17 @@ def get(path, timeout=30):
         return e.code, e.read().decode('utf-8', 'replace')
     except OSError as e:
         return 0, str(e)
+
+
+def ask(method, path, body=None, timeout=120):
+    """The JSON answer to a request that changes something, {} without one."""
+    request = urllib.request.Request(f'{URL}/{path}', method=method, data=json.dumps(body or {}).encode(),
+                                     headers={'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as r:
+            return json.loads(r.read())
+    except (OSError, ValueError) as e:
+        return {'Message': str(e)}
 
 
 def wait_for(condition, seconds):
@@ -139,7 +153,7 @@ def main():
     with open(os.path.join(media, 'settings'), 'w', newline='\n') as f:
         f.writelines(f'{k} = "{v}"\n' for k, v in SETTINGS.items())
     with open(os.path.join(media, 'scripts', 'check.sh'), 'w', newline='\n') as f:
-        f.write('#!/bin/sh\necho ran > "$MEDIADIR/ran.txt"\n')
+        f.write('#!/bin/sh\ncommand -v git > "$MEDIADIR/git.txt"\necho ran > "$MEDIADIR/ran.txt"\n')
 
     if MAC:
         command = ['sandbox-exec', '-p', LOOPBACK_ONLY, program, '-MediaFolder', media, '-OpenBrowser', 'NO']
@@ -179,6 +193,73 @@ def main():
     print('all passed')
 
 
+def check_plugins(folder, media):
+    """Installs, updates and removes a plugin with the app's own git, from a
+    web server here."""
+    git = os.path.join(folder, *(['Contents', 'Resources', 'bin', 'git'] if MAC else ['git', 'cmd', 'git.exe']))
+    if not os.path.isfile(git) or subprocess.run([git, '--version'], capture_output=True).returncode:
+        print('--   the app was built without git: plugins not checked', flush=True)
+        return
+    # Scripts get this one too, not the system's, which on a Mac without
+    # developer tools only offers to install them.
+    with open(os.path.join(media, 'git.txt')) as f:
+        used = f.read().strip()
+    check("scripts use the app's git", os.path.normcase(os.path.realpath(used)).startswith(
+        os.path.normcase(folder) + os.sep), used)
+
+    site = os.path.join(os.path.dirname(media), 'site')
+    work = os.path.join(site, 'work')
+    environment = {**os.environ, 'GIT_CONFIG_GLOBAL': os.devnull}
+
+    def run_git(*args):
+        subprocess.run([git, '-c', 'user.name=check', '-c', 'user.email=check@example.com', *args], cwd=work,
+                       env=environment, check=True, capture_output=True)
+
+    def release(number):
+        with open(os.path.join(work, 'release'), 'w', newline='\n') as f:
+            f.write(f'{number}\n')
+        run_git('add', '.')
+        run_git('commit', '-q', '-m', f'release {number}')
+        # What a server without git of its own needs to have up to date.
+        run_git('update-server-info')
+
+    os.makedirs(os.path.join(work, 'scripts'))
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(QuietFiles, directory=site))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        info = {'repoName': 'app-check', 'name': 'App check', 'author': 'FPP', 'description': 'check-desktop-app.py',
+                'srcURL': f'http://127.0.0.1:{server.server_port}/work/.git',
+                'versions': [{'minFPPVersion': '1.0', 'maxFPPVersion': '0', 'branch': 'master', 'sha': ''}]}
+        with open(os.path.join(work, 'pluginInfo.json'), 'w', newline='\n') as f:
+            json.dump(info, f)
+        # The way most plugins' scripts find their folder, without quotes.
+        for name in 'install', 'upgrade', 'uninstall':
+            with open(os.path.join(work, 'scripts', f'fpp_{name}.sh'), 'w', newline='\n') as f:
+                f.write(f'#!/bin/sh\ncd $(dirname $0)/..\necho "{name} $(cat release)" >> "$MEDIADIR/plugin.txt"\n')
+        run_git('init', '-q', '-b', 'master')
+        release(1)
+        answers = [ask('POST', 'api/plugin', {**info, 'branch': 'master', 'sha': ''})]
+        release(2)
+        answers.append(ask('POST', 'api/plugin/app-check/upgrade?stream=false'))
+        answers.append(ask('DELETE', 'api/plugin/app-check'))
+    finally:
+        server.shutdown()
+    try:
+        with open(os.path.join(media, 'plugin.txt')) as f:
+            ran = f.read().split('\n')[:-1]
+    except OSError:
+        ran = []
+    check('a plugin installs, updates and goes', ran == ['install 1', 'upgrade 2', 'uninstall 2'] and
+          not os.path.exists(os.path.join(media, 'plugins', 'app-check')) and
+          all(a.get('Status') == 'OK' for a in answers),
+          ', '.join(ran) + ''.join(f'; {a.get("Message")}' for a in answers if a.get('Status') != 'OK'))
+
+
+class QuietFiles(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
 def run_checks(folder, media):
     version = json.loads(get('api/fppd/version')[1]).get('version')
     check('fppd knows its version', version and version != 'Unknown', version)
@@ -197,6 +278,15 @@ def run_checks(folder, media):
 
     get('api/scripts/check.sh/run')
     check('a script runs', wait_for(lambda: os.path.exists(os.path.join(media, 'ran.txt')), 15))
+
+    check_plugins(folder, media)
+
+    # GPL and LGPL: to be handed on with the license and the source.
+    top = os.path.join(folder, 'Contents', 'Resources') if MAC else folder
+    programs = {'ffmpeg': 'bin/ffmpeg' if MAC else 'bin/ffmpeg.exe', 'git': 'libexec/git-core' if MAC else 'git/cmd/git.exe'}
+    missing = [t for t, program in programs.items() if os.path.exists(os.path.join(top, program))
+               and not os.path.isfile(os.path.join(top, 'licenses', t, 'SOURCE.txt'))]
+    check('licenses are in the app', not missing, ', '.join(missing))
 
     before = fppd_pid(folder)
     crash(before)

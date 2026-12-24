@@ -139,7 +139,7 @@ mkdir -p "$C/MacOS" "$C/Frameworks" "$R/bin" "$R/sbin" "$R/libexec" "$R/php/conf
 # --- FPP's own files ---------------------------------------------------------
 # What runs (www, scripts, etc, capes) and the built programs and libraries,
 # not the sources or objects.  The UI reads its version from
-# www/fppversion.php, which the build generated; there is no git in the app.
+# www/fppversion.php, which the build generated: the app is no git checkout.
 for d in www scripts etc capes; do
     rsync -a --exclude '.git*' --exclude '.DS_Store' "$TREE/$d" "$R/fpp/"
 done
@@ -205,16 +205,20 @@ for t in $TOOLS; do
     [ -x "$t" ] && cp "$(realpath "$t")" "$R/bin/$(basename "$t")"
 done
 
-# git: the app is no git checkout, and on a Mac without Xcode's command-line
-# tools /usr/bin/git raises a dialog offering to install them.  FPP's version
-# helpers fall back to "Unknown" when git fails.
-cat > "$R/bin/git" <<'GIT'
-#!/bin/sh
-# FPP.app is not a git checkout.  (Present so that macOS's /usr/bin/git stub
-# never asks the user to install developer tools.)
-exit 128
-GIT
-chmod 755 "$R/bin/git"
+# git, which plugins are installed and updated with.  It finds its helper and
+# templates from its own place, so they keep theirs beside it.
+if [ -n "$DEPS" ] && [ -x "$DEPS/libexec/git-core/git-remote-https" ]; then
+    cp "$DEPS/bin/git" "$R/bin/git"
+    mkdir -p "$R/share"
+    cp -R "$DEPS/libexec/git-core" "$R/libexec/"
+    cp -R "$DEPS/share/git-core" "$R/share/"
+else
+    # Libraries without one.  On a Mac without Xcode's command-line tools
+    # /usr/bin/git raises a dialog offering to install them, so there has to be
+    # something in front of it.
+    printf '#!/bin/sh\nexit 128\n' > "$R/bin/git"
+    chmod 755 "$R/bin/git"
+fi
 
 # The licenses of the programs in bin, which have to come along with them, as
 # has the source of the GPL and LGPL ones.
