@@ -30,7 +30,11 @@ LDFLAGS += -Wl,-headerpad_max_install_names
 
 MAGICK_INCLUDE_PATH=-I$(HOMEBREW)/include/GraphicsMagick
 
-OBJECTS_fpp_so += MacOSUtils.o MacOSApp.o
+OBJECTS_fpp_so += MacOSUtils.o MacOSApp.o MacOSCrash.o
+
+# Line tables, for the symbols build-app.sh keeps beside the app.  They stay in
+# the object files: the programs hold only where to find them.
+OPTIMIZE_FLAGS += -gline-tables-only
 LIBS_fpp_so+=-framework CoreAudio -framework Cocoa -framework ApplicationServices
 
 # MacOSApp.mm is Objective-C++ (AppKit). It includes no FPP headers, so the

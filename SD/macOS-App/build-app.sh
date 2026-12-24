@@ -326,6 +326,29 @@ while IFS= read -r f; do
 done < <(find "$APP/Contents" -type f -print0 | xargs -0 file | awk -F: '/Mach-O/ && !/ \(for architecture / { print $1 }')
 [ "$BAD" = 0 ] || { echo "the files above do not run on macOS $MINOS ($ARCHS)" >&2; exit 1; }
 
+# --- symbols -----------------------------------------------------------------
+# For the line numbers in crash reports (symbolicate.py).  They can only be
+# made from this build's object files, and only fit this build: keep the zip
+# with whatever is handed out.  Not in the app, which has nothing to read them.
+SYMBOLS="$(mktemp -d)"
+trap 'rm -rf "$SYMBOLS"' EXIT
+mkdir "$SYMBOLS/FPP-$VERSION-dSYM"
+for f in "$R"/fpp/src/*; do
+    n="$(basename "$f")"
+    # The app's own copy has been relocated and signed, neither of which
+    # changes its UUID; the build tree's is the one with the paths to follow.
+    dsymutil -o "$SYMBOLS/FPP-$VERSION-dSYM/$n.dSYM" "$TREE/src/$n" 2> "$SYMBOLS/$n.log" ||
+        { cat "$SYMBOLS/$n.log" >&2; exit 1; }
+    if [ "$(dwarfdump --uuid "$f" | awk '{ print $2 }' | sort)" != \
+        "$(dwarfdump --uuid "$SYMBOLS/FPP-$VERSION-dSYM/$n.dSYM" | awk '{ print $2 }' | sort)" ]; then
+        echo "the symbols of $n are not of the one in the app" >&2
+        exit 1
+    fi
+done
+rm -f "$OUT/FPP-$VERSION-dSYM.zip"
+ditto -c -k --keepParent "$SYMBOLS/FPP-$VERSION-dSYM" "$OUT/FPP-$VERSION-dSYM.zip"
+echo "symbols: $OUT/FPP-$VERSION-dSYM.zip"
+
 # --- notarize ----------------------------------------------------------------
 if [ "$NOTARIZE" = 1 ] && can_notarize; then
     notarize "$APP"

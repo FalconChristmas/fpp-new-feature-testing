@@ -401,12 +401,16 @@ plugin_git() {
     printf '\n  ]\n}\n'
 } > "$TEMP_DIR/plugins.json" 2>/dev/null || true
 
+# Neither of the Python helpers below runs on macOS: they read ELF files and
+# /proc's module map, and python3 there may be only Apple's stand-in, which asks
+# the user to install the developer tools.
+#
 # When fppd fell back from gdb, the stack is raw addresses. Resolve them here,
 # on the box, against the binaries that actually crashed -- see the header of
 # symbolize_crash_frames.py for why this cannot correctly be done elsewhere.
 # No-op when gdb succeeded (that stack already has line numbers) or when the
 # helper/addr2line is missing. Never allowed to fail the report.
-if [ -f "$CRASH_TMP"/fppd_crash.log ] && [ -x "$FPPDIR"/scripts/symbolize_crash_frames.py ]; then
+if [ -f "$CRASH_TMP"/fppd_crash.log ] && [ -x "$FPPDIR"/scripts/symbolize_crash_frames.py ] && [ "$(uname)" != "Darwin" ]; then
     timeout 60 "$FPPDIR"/scripts/symbolize_crash_frames.py \
         "$CRASH_TMP"/fppd_crash.log "$TEMP_DIR/fppd_crash_addr2line.log" >/dev/null 2>&1 || true
     [ -s "$TEMP_DIR/fppd_crash_addr2line.log" ] || rm -f "$TEMP_DIR/fppd_crash_addr2line.log"
@@ -430,7 +434,7 @@ cp "$CRASH_TMP"/fppd_crash_context.log "$TEMP_DIR/" 2>/dev/null || true
 # unwinder cannot walk out of (libarmmem's memcpy). Function names and source
 # lines of our own and system code, so every level. Never allowed to fail the
 # report.
-if [ -f "$CRASH_TMP"/fppd_crash_context.log ] && [ -x "$FPPDIR"/scripts/symbolize_crash_frames.py ]; then
+if [ -f "$CRASH_TMP"/fppd_crash_context.log ] && [ -x "$FPPDIR"/scripts/symbolize_crash_frames.py ] && [ "$(uname)" != "Darwin" ]; then
     TIMEOUT=$(command -v timeout)
     ${TIMEOUT:+$TIMEOUT -k 5 60} "$FPPDIR"/scripts/symbolize_crash_frames.py --stack \
         "$CRASH_TMP"/fppd_crash_context.log "$TEMP_DIR/fppd_crash_stack.log" >/dev/null 2>&1 || true
@@ -442,7 +446,7 @@ fi
 # header of crash_module_integrity.py. A damaged or replaced library otherwise
 # reads as a code bug. Hashes and the same library paths as the map, so every
 # level. Never allowed to fail the report.
-if [ -f "$CRASH_TMP"/fppd_crash_context.log ] && [ -x "$FPPDIR"/scripts/crash_module_integrity.py ]; then
+if [ -f "$CRASH_TMP"/fppd_crash_context.log ] && [ -x "$FPPDIR"/scripts/crash_module_integrity.py ] && [ "$(uname)" != "Darwin" ]; then
     TIMEOUT=$(command -v timeout)
     ${TIMEOUT:+$TIMEOUT -k 5 90} "$FPPDIR"/scripts/crash_module_integrity.py \
         "$CRASH_TMP"/fppd_crash_context.log "$TEMP_DIR/module_integrity.json" >/dev/null 2>&1 || true

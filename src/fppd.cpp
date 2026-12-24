@@ -18,6 +18,9 @@
 #include <sys/event.h>
 #define USE_KQUEUE
 #include "MacOSApp.h"
+#ifdef PLATFORM_OSX
+#include "MacOSCrash.h"
+#endif
 #elif defined(PLATFORM_WINDOWS)
 #include "win32/WinCrash.h"
 #else
@@ -177,7 +180,8 @@ static int DebuggerAttached() {
 // otherwise indistinguishable between causes -- gdb missing, gdb timing out,
 // ptrace refused, or fork() failing under memory pressure all look identical
 // downstream, and they call for completely different remedies.
-static bool dumpstack_gdb(const char** reason = nullptr) {
+// `ctx` is the ucontext of the signal being handled, if there is one.
+static bool dumpstack_gdb(const char** reason = nullptr, void* ctx = nullptr) {
     // The watchdog callers only want the side effect of dumping a stack; only
     // the crash handler records why it failed.
     const char* ignored = nullptr;
@@ -319,6 +323,13 @@ static bool dumpstack_gdb(const char** reason = nullptr) {
                           : "gdb wrote no stack file (not installed, exec failed, or watchdog timeout)";
         }
     }
+#elif defined(PLATFORM_OSX)
+    // No gdb, but the same from inside the process.
+    if (MacOSWriteStacks("/tmp/fppd_crash.log", ctx)) {
+        LogErr(VB_ALL, "Stack: \n%s\n", GetFileContents("/tmp/fppd_crash.log").c_str());
+        return true;
+    }
+    *reason = "could not write /tmp/fppd_crash.log";
 #endif
     return false;
 }
@@ -961,7 +972,7 @@ static void handleCrash(int s, siginfo_t* si, void* ctx) {
 #else
     uint64_t tid;
     pthread_threadid_np(NULL, &tid);
-    LogErr(VB_ALL, "Crash handler called in thread %u:  signal=%d addr=%p\n", tid, s, si ? si->si_addr : nullptr);
+    LogErr(VB_ALL, "Crash handler called in thread %llu:  signal=%d addr=%p\n", tid, s, si ? si->si_addr : nullptr);
 #endif
 
     // Deliberately the raw member, not GetSeqFilenameCopy(): this is a signal
@@ -975,7 +986,7 @@ static void handleCrash(int s, siginfo_t* si, void* ctx) {
         LogErr(VB_ALL, "   while playing  %s  at  %d ms\n", seq->m_seqFilename.c_str(), seq->m_seqMSElapsed.load());
     }
     const char* gdbFailReason = nullptr;
-    if (!dumpstack_gdb(&gdbFailReason)) {
+    if (!dumpstack_gdb(&gdbFailReason, ctx)) {
         void* callstack[128];
         int i, frames = backtrace(callstack, 128);
         int fd = open("/tmp/fppd_crash.log", O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
@@ -1038,6 +1049,9 @@ static void handleCrash(int s, siginfo_t* si, void* ctx) {
             // Written even when gdb succeeded: gdb reports the registers of
             // the thread it happens to unwind, not necessarily the faulting
             // one, and this costs nothing.
+#ifdef PLATFORM_OSX
+            MacOSWriteCrashContext(cfd, ctx);
+#else
             safeWriteFaultRegisters(cfd, ctx);
             // Before the module map, which parsers read to the end of file.
             safeWriteCodeAtFault(cfd, ctx);
@@ -1052,6 +1066,7 @@ static void handleCrash(int s, siginfo_t* si, void* ctx) {
             // and library paths only, so it belongs with the registers rather
             // than with the log ring.
             safeWriteModuleMap(cfd);
+#endif
             close(cfd);
         }
         int rfd = open("/tmp/fppd_crash_log_ring.log", O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
@@ -1333,6 +1348,9 @@ bool setupExceptionHandlers() {
         s_handlerBUS,
         s_handlerSEGV,
         s_handlerABRT;
+#ifdef PLATFORM_OSX
+    static struct sigaction s_handlerTRAP;
+#endif
 
     bool ok = true;
     if (!s_savedHandlers) {
@@ -1351,6 +1369,11 @@ bool setupExceptionHandlers() {
         ok &= sigaction(SIGBUS, &act, &s_handlerBUS) == 0;
         ok &= sigaction(SIGSEGV, &act, &s_handlerSEGV) == 0;
         ok &= sigaction(SIGABRT, &act, &s_handlerABRT) == 0;
+#ifdef PLATFORM_OSX
+        // What a failed check compiled in as a trap raises there (SIGILL on
+        // Intel): the C++ library's and the system frameworks' among them.
+        ok &= sigaction(SIGTRAP, &act, &s_handlerTRAP) == 0;
+#endif
         ok &= sigaction(SIGQUIT, &act, nullptr) == 0;
         ok &= sigaction(SIGUSR1, &act, nullptr) == 0;
 
@@ -1371,6 +1394,9 @@ bool setupExceptionHandlers() {
         ok &= sigaction(SIGBUS, &s_handlerBUS, NULL) == 0;
         ok &= sigaction(SIGSEGV, &s_handlerSEGV, NULL) == 0;
         ok &= sigaction(SIGABRT, &s_handlerABRT, NULL) == 0;
+#ifdef PLATFORM_OSX
+        ok &= sigaction(SIGTRAP, &s_handlerTRAP, NULL) == 0;
+#endif
         if (!ok) {
             LogWarn(VB_ALL, "Failed to install default signal handlers.\n");
         }
