@@ -30,7 +30,8 @@ runPluginPostPullScript() {
 	# handed: the plugin's script reads it to leave reloading to FPP.
 	# env: with SUDO empty (macOS) a leading VAR=x would be run as the command.
 	fppTreeGuardBegin
-	$SUDO env FPPDIR="${FPPDIR}" SRCDIR="${FPPDIR}"/src FPP_RELOADS_PLUGIN=${FPP_RELOADS_PLUGIN:-0} "${script}"
+	pluginScriptPlace "${script}"
+	(cd "${SCRIPT_DIR}" && $SUDO env FPPDIR="${FPPDIR}" SRCDIR="${FPPDIR}"/src FPP_RELOADS_PLUGIN=${FPP_RELOADS_PLUGIN:-0} "${SCRIPT_RUN}")
 	local rc=$?
 	fppTreeGuardEnd upgrade "${PLUGIN}"
 	if [ $rc -ne 0 ]; then

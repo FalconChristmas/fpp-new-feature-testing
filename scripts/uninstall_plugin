@@ -34,12 +34,14 @@ fppTreeGuardBegin
 if [ -x "${PLUGINDIR}/$1/scripts/fpp_uninstall.sh" ]
 then
 	echo "Running fpp_uninstall.sh script for $1"
-	$SUDO env FPPDIR="${FPPDIR}" SRCDIR="${FPPDIR}"/src FPP_PLUGIN_REINSTALL=${REINSTALL} "${PLUGINDIR}/$1/scripts/fpp_uninstall.sh" FPPDIR="${FPPDIR}" SRCDIR="${FPPDIR}"/src
+	pluginScriptPlace "${PLUGINDIR}/$1/scripts/fpp_uninstall.sh"
+	(cd "${SCRIPT_DIR}" && $SUDO env FPPDIR="${FPPDIR}" SRCDIR="${FPPDIR}"/src FPP_PLUGIN_REINSTALL=${REINSTALL} "${SCRIPT_RUN}" FPPDIR="${FPPDIR}" SRCDIR="${FPPDIR}"/src)
 else
 	if [ -x "${PLUGINDIR}/$1/fpp_uninstall.sh" ]
 	then
 		echo "Running fpp_uninstall.sh script for $1"
-		$SUDO env FPPDIR="${FPPDIR}" SRCDIR="${FPPDIR}"/src FPP_PLUGIN_REINSTALL=${REINSTALL} "${PLUGINDIR}/$1/fpp_uninstall.sh" FPPDIR="${FPPDIR}" SRCDIR="${FPPDIR}"/src
+		pluginScriptPlace "${PLUGINDIR}/$1/fpp_uninstall.sh"
+		(cd "${SCRIPT_DIR}" && $SUDO env FPPDIR="${FPPDIR}" SRCDIR="${FPPDIR}"/src FPP_PLUGIN_REINSTALL=${REINSTALL} "${SCRIPT_RUN}" FPPDIR="${FPPDIR}" SRCDIR="${FPPDIR}"/src)
 	fi
 fi
 fppTreeGuardEnd uninstall "$1"

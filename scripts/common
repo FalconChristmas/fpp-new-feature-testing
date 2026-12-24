@@ -2,8 +2,10 @@
 
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:${PATH}
 if [ -n "${FPP_DESKTOP_PATH:-}" ]; then
-    # Windows: the PATH the front door made.  It is separated by ";", so the one
-    # above has nothing in it, and a script that set its own has lost the rest.
+    # FPP's desktop app: the PATH the front door made, with the app's own tools
+    # first.  Not behind the system's: /usr/bin/git on a Mac without developer
+    # tools only offers to install them.  On Windows it is separated by ";", so
+    # the one above has nothing in it.
     PATH="${FPP_DESKTOP_PATH}"
 fi
 
@@ -688,6 +690,22 @@ gracefullyReloadApacheConf() {
     fi
 }
 
+# pluginScriptPlace SCRIPT
+#   How to run one of a plugin's own scripts: "${SCRIPT_RUN}" from the folder
+#   "${SCRIPT_DIR}". That is the path as given, from here, unless it has a space
+#   in it, as a computer user's folder can: most of these scripts start with an
+#   unquoted "cd $(dirname $0)", so then it is "./name", from its own folder.
+pluginScriptPlace() {
+    SCRIPT_DIR=.
+    SCRIPT_RUN="$1"
+    case "$1" in
+        *" "*)
+            SCRIPT_DIR=$(dirname "$1")
+            SCRIPT_RUN="./$(basename "$1")"
+            ;;
+    esac
+}
+
 ###################################################################
 # Handle calling a function directly
 #
@@ -697,4 +715,3 @@ if [ "${BASENAME}" = "common" -a -n "${1:-}" ]
 then
     "$@"
 fi
-

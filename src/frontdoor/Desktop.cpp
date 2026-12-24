@@ -550,18 +550,18 @@ bool setUpDesktop(const DesktopOptions& options, DesktopSetup& setup, std::strin
     }
     setenv("PATH", path.c_str(), 1);
 #ifdef PLATFORM_WINDOWS
-    // For scripts/common: a script that sets a PATH for a POSIX system has
-    // lost where everything is.
     // PHP for scripts, when it was not on the PATH.  Last: it has DLLs whose
     // names GStreamer's have too.
     if (!phpFpm.empty()) {
         path += PATH_SEPARATOR + dirName(phpFpm);
         setenv("PATH", path.c_str(), 1);
     }
-    setenv("FPP_DESKTOP_PATH", path.c_str(), 1);
     std::string bb = fpp_busybox_path();
     setenv("FPP_BUSYBOX", bb.c_str(), 1);
 #endif
+    // For scripts/common, which otherwise puts the system's folders first, and
+    // for a script that has set a PATH of its own.
+    setenv("FPP_DESKTOP_PATH", path.c_str(), 1);
 
     // Who may have a page, until a UI password is chosen: as fppinit writes it
     // on an appliance.  (Without --allow-remote no other computer gets as far.)

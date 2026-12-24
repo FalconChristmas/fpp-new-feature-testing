@@ -52,7 +52,8 @@ runPluginInstallScript() {
 	# env: with SUDO empty (macOS) a leading VAR=x would be run as the command.
 	# fppTreeGuard*: name any FPP file the script edits (see scripts/fpp_tree_guard).
 	fppTreeGuardBegin
-	$SUDO env FPPDIR="${FPPDIR}" SRCDIR="${FPPDIR}"/src "${script}" FPPDIR="${FPPDIR}" SRCDIR="${FPPDIR}"/src
+	pluginScriptPlace "${script}"
+	(cd "${SCRIPT_DIR}" && $SUDO env FPPDIR="${FPPDIR}" SRCDIR="${FPPDIR}"/src "${SCRIPT_RUN}" FPPDIR="${FPPDIR}" SRCDIR="${FPPDIR}"/src)
 	local rc=$?
 	fppTreeGuardEnd install "$1"
 	return $rc
