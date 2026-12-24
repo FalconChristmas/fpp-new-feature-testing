@@ -937,10 +937,11 @@ int UDPOutput::Init(Json::Value config) {
             LogInfo(VB_CHANNELOUT, "UDP output pacing requested but %s does not have the fq qdisc, using buffer drain pacing until a show port has it\n",
                     outInterface.c_str());
         }
-    } else if (!pacer) {
-        LogInfo(VB_CHANNELOUT, "UDP output pacing disabled, using buffer drain pacing\n");
     }
 #endif
+    if (!pacingWanted) {
+        LogInfo(VB_CHANNELOUT, "UDP output pacing disabled, using buffer drain pacing\n");
+    }
 
     bool disableFakeBridges = getSettingInt("DisableFakeNetworkBridges");
 
