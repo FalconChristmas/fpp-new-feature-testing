@@ -15,34 +15,145 @@
 #include <sys/inotify.h>
 #endif
 
+#include <sys/stat.h>
+#include <atomic>
+#include <cerrno>
 #include <cstring>
+#include <fcntl.h>
+#include <set>
 #include <unistd.h>
 #include <vector>
 
 #include "FileMonitor.h"
 #include "Timers.h"
 #include "common_mini.h"
+#include "log.h"
+
+#ifdef PLATFORM_OSX
+#include <sys/event.h>
+#endif
 
 class FileMonitorInfo {
 public:
     FileMonitorInfo() = default;
     ~FileMonitorInfo() = default;
 
+    // More than the time in whole seconds: two saves within one second are two
+    // changes.  The inode tells a file renamed over this one from it.
     bool checkForChanges(const std::string& fn) {
-        uint64_t newTimestamp = FileTimestamp(fn);
-        if (newTimestamp != timestamp) {
-            timestamp = newTimestamp;
+        struct stat st;
+        long long now[4] = { 0, 0, 0, 0 };
+        if (stat(fn.c_str(), &st) == 0) {
+#ifdef PLATFORM_OSX
+            const struct timespec& mt = st.st_mtimespec;
+#else
+            const struct timespec& mt = st.st_mtim;
+#endif
+            now[0] = mt.tv_sec;
+            now[1] = mt.tv_nsec;
+            now[2] = st.st_size;
+            now[3] = (long long)st.st_ino;
+        } else if (errno != ENOENT && errno != ENOTDIR) {
+            return false; // there, but not readable at this moment
+        }
+        if (memcmp(now, seen, sizeof(now)) != 0) {
+            memcpy(seen, now, sizeof(now));
             return true; // File has changed
         }
         return false; // No change
     }
 
-    uint64_t timestamp = 0;    // Last modified timestamp
+    long long seen[4] = { 0, 0, 0, 0 }; // modified (s, ns), size and inode; 0s if missing
+#ifdef PLATFORM_OSX
+    int watchFd = -1;       // open for kqueue to report writes to the file
+    long long watchIno = 0; // the inode that is
+#endif
     int inotify_watch_fd = -1; // Inotify watch descriptor
     bool isDirectory = false;  // Is this a directory, just looking for create/delete events
 
     std::map<std::string, std::function<void()>> callbacks; // Callbacks for this file
 };
+
+#ifndef HAS_INOTIFY
+// macOS and Windows.  The system says that something in a folder changed, and
+// fileChangedEvent() then looks at the watched files for what it was.  Only if
+// a folder can't be watched are the files looked at every POLL_MS instead.
+static constexpr int SETTLE_MS = 50; // a save is several events: look once after them
+static constexpr int POLL_MS = 2000;
+static const std::string CHANGED_TIMER = "FileMonitorChanged";
+static const std::string POLL_TIMER = "FileMonitor";
+static std::atomic<bool> s_checkPending{ false };
+static std::atomic<bool> s_running{ false };
+static std::function<void()> s_check; // set before s_running, then only read
+
+// From any thread.
+static void FilesChanged() {
+    if (s_running && !s_checkPending.exchange(true)) {
+        Timers::INSTANCE.addTimer(CHANGED_TIMER, GetTimeMS() + SETTLE_MS, []() {
+            // Before looking, so that a change made meanwhile gets a look too.
+            s_checkPending = false;
+            s_check();
+        });
+    }
+}
+
+// The rest are guarded by FileMonitor::mutex_.
+static std::set<std::string> s_folders;   // watched
+static std::set<std::string> s_unwatched; // could not be: polled
+static bool s_polling = false;
+#ifdef PLATFORM_OSX
+static int s_kqueue = -1;
+
+static int WatchPath(const std::string& path, struct stat* st) {
+    if (s_kqueue < 0) {
+        s_kqueue = kqueue();
+        if (s_kqueue < 0) {
+            return -1;
+        }
+        fcntl(s_kqueue, F_SETFD, FD_CLOEXEC);
+    }
+    // O_EVTONLY: does not keep its volume from being ejected
+    int fd = open(path.c_str(), O_EVTONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return -1;
+    }
+    struct kevent change;
+    EV_SET(&change, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR,
+           NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_DELETE | NOTE_RENAME, 0, nullptr);
+    if (kevent(s_kqueue, &change, 1, nullptr, 0, nullptr) < 0 || (st && fstat(fd, st) != 0)) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+#endif
+
+static bool WatchFolder(const std::string& folder) {
+#ifdef PLATFORM_WINDOWS
+    return fpp_watch_folder(folder.c_str(), FilesChanged);
+#else
+    // Reports files made, renamed and deleted in it, not writes to them.
+    // Stays open: the folders are watched for as long as fppd runs.
+    return WatchPath(folder, nullptr) >= 0;
+#endif
+}
+
+// Watches the file at `path` now, if it isn't the one already watched.
+static void WatchFile(const std::string& path, FileMonitorInfo& info) {
+#ifdef PLATFORM_OSX
+    if (info.watchFd >= 0 && info.watchIno == info.seen[3]) {
+        return;
+    }
+    if (info.watchFd >= 0) {
+        close(info.watchFd); // which also ends its kevent
+        info.watchFd = -1;
+    }
+    struct stat st;
+    info.watchFd = WatchPath(path, &st);
+    info.watchIno = info.watchFd >= 0 ? (long long)st.st_ino : 0;
+#endif
+}
+#endif
 
 FileMonitor FileMonitor::INSTANCE;
 FileMonitor::FileMonitor() :
@@ -66,11 +177,29 @@ void FileMonitor::Initialize(std::map<int, std::function<bool(int)>>& callbacks)
             this->fileChangedEvent();
             return false;
         };
-    } else {
-        Timers::INSTANCE.addPeriodicTimer("FileMonitor", 2000, [this]() {
-            this->fileChangedEvent();
-        });
     }
+#ifndef HAS_INOTIFY
+    s_check = [this]() { this->fileChangedEvent(); };
+    s_running = true;
+#ifdef PLATFORM_OSX
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (s_kqueue >= 0) {
+            callbacks[s_kqueue] = [](int fd) {
+                struct kevent events[16];
+                struct timespec none = { 0, 0 };
+                while (kevent(fd, nullptr, 0, events, 16, &none) > 0) {
+                }
+                FilesChanged();
+                return false;
+            };
+        }
+    }
+#endif
+    // Startup has added files and saved some of them: look at them once, which
+    // also starts the polling if a folder needs it.
+    FilesChanged();
+#endif
 }
 void FileMonitor::Cleanup() {
 #ifdef HAS_INOTIFY
@@ -79,9 +208,11 @@ void FileMonitor::Cleanup() {
         inotify_rm_watch(inotify_fd_, entry.first);
     }
 #endif
-    if (inotify_fd_ < 0) {
-        Timers::INSTANCE.stopPeriodicTimer("FileMonitor");
-    }
+#ifndef HAS_INOTIFY
+    s_running = false;
+    Timers::INSTANCE.stopPeriodicTimer(CHANGED_TIMER);
+    Timers::INSTANCE.stopPeriodicTimer(POLL_TIMER);
+#endif
     fileMapping_.clear();
     files_.clear();
 }
@@ -121,6 +252,18 @@ FileMonitor& FileMonitor::AddFile(const std::string& id, const std::string& file
         fileMapping_[inotify_watch_fd] = file;
         fileInfo.inotify_watch_fd = inotify_watch_fd;
     }
+#else
+    std::string dir = file.substr(0, file.find_last_of("/") + 1);
+    if (!s_folders.count(dir) && !s_unwatched.count(dir)) {
+        if (WatchFolder(dir)) {
+            s_folders.insert(dir);
+        } else {
+            LogWarn(VB_GENERAL, "Can't watch %s for changes (%s), looking every %d ms\n", dir.c_str(), FPPstrerror(errno), POLL_MS);
+            s_unwatched.insert(dir);
+        }
+    }
+    WatchFile(file, fileInfo);
+    FilesChanged(); // one made between the look above and the watch
 #endif
     return *this;
 }
@@ -135,6 +278,10 @@ FileMonitor& FileMonitor::RemoveFile(const std::string& id, const std::string& f
             if (it->second.inotify_watch_fd >= 0) {
                 inotify_rm_watch(inotify_fd_, it->second.inotify_watch_fd);
                 fileMapping_.erase(it->second.inotify_watch_fd);
+            }
+#elif defined(PLATFORM_OSX)
+            if (it->second.watchFd >= 0) {
+                close(it->second.watchFd);
             }
 #endif
             files_.erase(it);
@@ -314,10 +461,33 @@ void FileMonitor::fileChangedEvent() {
         for (auto& fileEntry : files_) {
             const std::string& file = fileEntry.first;
             FileMonitorInfo& fileInfo = fileEntry.second;
-            if (fileInfo.checkForChanges(file)) {
+            bool changed = fileInfo.checkForChanges(file);
+            if (changed) {
+                WatchFile(file, fileInfo);
+                // Again, for a write between the look and the watch.
+                fileInfo.checkForChanges(file);
+            }
+            if (changed) {
                 for (const auto& callback : fileInfo.callbacks) {
                     pendingCallbacks.push_back(callback.second);
                 }
+            }
+        }
+        // A folder that can be watched by now no longer needs the polling.
+        for (auto it = s_unwatched.begin(); it != s_unwatched.end();) {
+            if (WatchFolder(*it)) {
+                s_folders.insert(*it);
+                it = s_unwatched.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (s_unwatched.empty() == s_polling) {
+            s_polling = !s_polling;
+            if (s_polling) {
+                Timers::INSTANCE.addPeriodicTimer(POLL_TIMER, POLL_MS, [this]() { this->fileChangedEvent(); });
+            } else {
+                Timers::INSTANCE.stopPeriodicTimer(POLL_TIMER);
             }
         }
     }

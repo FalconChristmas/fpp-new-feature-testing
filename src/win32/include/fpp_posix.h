@@ -271,6 +271,10 @@ int getifaddrs(struct ifaddrs** out);
 // change, for as long as the process runs.
 int fpp_watch_network(void (*changed)(void)); // 0 if it could not
 void freeifaddrs(struct ifaddrs* ifa);
+// Calls `changed` on a thread of Windows' own after a file in the folder (not
+// in the ones under it) is written, made, renamed or deleted, for as long as
+// the process runs.
+int fpp_watch_folder(const char* path, void (*changed)(void)); // 0 if it could not
 unsigned int fpp_if_nametoindex(const char* name);
 char* fpp_if_indextoname(unsigned int index, char* name);
 

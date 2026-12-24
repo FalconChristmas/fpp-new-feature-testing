@@ -1057,6 +1057,38 @@ int fpp_watch_network(void (*changed)()) {
         AF_INET, [](PVOID, PMIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE) { networkChanged(); }, nullptr, FALSE, &interfaces);
     return a == NO_ERROR && i == NO_ERROR;
 }
+int fpp_watch_folder(const char* path, void (*changed)()) {
+    struct Watch {
+        HANDLE change;
+        void (*changed)();
+    };
+    HANDLE h = FindFirstChangeNotificationW(wide(path).c_str(), FALSE,
+                                            FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE);
+    if (h == INVALID_HANDLE_VALUE) {
+        failWin32();
+        return 0;
+    }
+    Watch* w = new Watch{ h, changed };
+    PTP_WAIT wait = CreateThreadpoolWait(
+        [](PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_WAIT self, TP_WAIT_RESULT) {
+            Watch* w = (Watch*)ctx;
+            // Asked for the next one first, so no change falls between the two.
+            // It fails once the folder is gone, and would then signal for ever.
+            if (FindNextChangeNotification(w->change)) {
+                SetThreadpoolWait(self, w->change, nullptr);
+            }
+            w->changed();
+        },
+        w, nullptr);
+    if (!wait) {
+        failWin32();
+        FindCloseChangeNotification(h);
+        delete w;
+        return 0;
+    }
+    SetThreadpoolWait(wait, h, nullptr);
+    return 1;
+}
 // By friendly name, to match getifaddrs(); Windows' own versions of these two
 // use another name for the same adapter ("ethernet_32769").
 unsigned int fpp_if_nametoindex(const char* name) {
