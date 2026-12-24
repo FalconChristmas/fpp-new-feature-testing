@@ -12,8 +12,9 @@
  */
 
 #include "VideoOutputManager.h"
+#include "VideoWindow.h"
 
-#if defined(HAS_GSTREAMER_VIDEO_OUTPUT) && !defined(PLATFORM_OSX)
+#if defined(HAS_GSTREAMER_VIDEO_OUTPUT) && !defined(HAS_VIDEO_WINDOW)
 #define HAS_VIDEO_DISPLAY
 
 #include <gst/gst.h>

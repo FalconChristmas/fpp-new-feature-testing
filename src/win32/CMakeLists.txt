@@ -215,6 +215,7 @@ fpp_program(fppd
     NetworkController.cpp
     NetworkMonitor.cpp
     win32/MDNSBackendWindows.cpp
+    win32/WinVideo.cpp
     OutputMonitor.cpp
     overlays/PixelOverlay.cpp
     overlays/PixelOverlayEffects.cpp

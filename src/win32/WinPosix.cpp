@@ -1145,10 +1145,11 @@ void fpp_precise_timers(void) {
     SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st, sizeof(st));
 }
 
-void fpp_keep_awake(int working) {
+void fpp_keep_awake(int working, int video) {
     static HANDLE request = INVALID_HANDLE_VALUE;
-    static bool held = false;
-    if ((working != 0) == held) {
+    static bool held = false, displayHeld = false;
+    const bool display = working && video;
+    if ((working != 0) == held && display == displayHeld) {
         return;
     }
     if (request == INVALID_HANDLE_VALUE) {
@@ -1163,9 +1164,13 @@ void fpp_keep_awake(int working) {
             return;
         }
     }
-    if (working ? PowerSetRequest(request, PowerRequestSystemRequired) : PowerClearRequest(request, PowerRequestSystemRequired)) {
-        held = working != 0;
-    }
+    auto hold = [](POWER_REQUEST_TYPE what, bool want, bool& have) {
+        if (want != have && (want ? PowerSetRequest(request, what) : PowerClearRequest(request, what))) {
+            have = want;
+        }
+    };
+    hold(PowerRequestSystemRequired, working != 0, held);
+    hold(PowerRequestDisplayRequired, display, displayHeld);
 }
 
 int usleep(useconds_t us) {

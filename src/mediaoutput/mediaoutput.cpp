@@ -51,9 +51,7 @@
 #include "mediadetails.h"
 #include "settings.h"
 #include "../config.h"
-#ifdef PLATFORM_OSX
-#include "../MacOSApp.h"
-#endif
+#include "VideoWindow.h"
 
 /////////////////////////////////////////////////////////////////////////////
 MediaOutputBase* mediaOutput = 0;
@@ -854,12 +852,10 @@ std::string ResolveVideoOutput(const std::string& requested) {
         vOut = getSetting("VideoOutput");
     }
     if (vOut.empty()) {
-#ifdef PLATFORM_WINDOWS
-        vOut = "--Disabled--"; // until there is a video window
-#elif defined(PLATFORM_OSX)
-        // No connectors on a Mac; the display is the video window, which exists
-        // only in a GUI session (see MacOSApp.h).
-        vOut = MacOSAppActive() ? "--HDMI--" : "--Disabled--";
+#ifdef HAS_VIDEO_WINDOW
+        // No connectors on a desktop computer; the display is the video window,
+        // which exists only in a desktop session.
+        vOut = VideoWindowAvailable() ? "--HDMI--" : "--Disabled--";
 #else
         if (FileExists("/sys/class/drm/card0-HDMI-A-1/status") || FileExists("/sys/class/drm/card1-HDMI-A-1/status")) {
             vOut = "--HDMI--";

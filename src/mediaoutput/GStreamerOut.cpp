@@ -50,11 +50,11 @@
 // DRM/KMS is Linux-only. Without libdrm (macOS) there is no kmssink to hand a
 // DRM fd or plane to, so the helpers below report "none" and every caller
 // already falls back on that.
-#ifdef PLATFORM_OSX
-// No DRM/KMS on macOS: the display output is a window (MacOSApp.mm) that
-// glimagesink renders into through GstVideoOverlay.
+#include "VideoWindow.h"
+#ifdef HAS_VIDEO_WINDOW
+// No DRM/KMS on a desktop computer: the display output is a window that
+// VIDEO_WINDOW_SINK renders into through GstVideoOverlay.
 #include <gst/video/videooverlay.h>
-#include "../MacOSApp.h"
 #endif
 #if __has_include(<xf86drm.h>)
 #define FPP_GST_HAS_DRM
@@ -2434,20 +2434,20 @@ int GStreamerOutput::Start(int msTime) {
         if (m_videoOut.starts_with("HDMI-") || m_videoOut.starts_with("DSI-") ||
             m_videoOut.starts_with("Composite-") ||
             m_videoOut == "--HDMI--" || m_videoOut == "--hdmi--" || m_videoOut == "HDMI") {
-#ifdef PLATFORM_OSX
-            // A Mac has no connectors to resolve: every display target is the
+#ifdef HAS_VIDEO_WINDOW
+            // A desktop computer has no connectors to resolve: every display target is the
             // slot's video window. It stands in for the primary HDMI output,
             // as connector 0, so the rest of the HDMI path - its pacing, its
             // position queries, its synchronous teardown - applies unchanged.
-            if (MacOSAppActive()) {
+            if (VideoWindowAvailable()) {
                 m_wantHDMI = true;
                 wantHDMI = true;
-                m_macVideoWindow = true;
+                m_videoWindow = true;
                 m_hdmiConnectorId = 0;
                 m_hdmiCardPath.clear();
-                LogDebug(VB_MEDIAOUT, "GStreamer: %s -> macOS video window (slot %d)\n", m_videoOut.c_str(), m_streamSlot);
+                LogDebug(VB_MEDIAOUT, "GStreamer: %s -> video window (slot %d)\n", m_videoOut.c_str(), m_streamSlot);
             } else {
-                LogWarn(VB_MEDIAOUT, "GStreamer: no GUI session, so no video window for %s; playing audio only\n", m_videoOut.c_str());
+                LogWarn(VB_MEDIAOUT, "GStreamer: no desktop session, so no video window for %s; playing audio only\n", m_videoOut.c_str());
             }
 #else
             // Resolve the connector name
@@ -2515,7 +2515,7 @@ int GStreamerOutput::Start(int msTime) {
 #ifdef HAS_AES67_GSTREAMER
         aes67 = AES67Manager::INSTANCE.IsActive();
 #endif
-        if (wantVideo || !m_pwVideoSinkName.empty() || m_macVideoWindow || aes67) {
+        if (wantVideo || !m_pwVideoSinkName.empty() || m_videoWindow || aes67) {
             LogDebug(VB_MEDIAOUT, "GStreamer: %s is not a video to the display or sound alone; not preparing it\n",
                      m_mediaFilename.c_str());
             return 0;
@@ -3121,18 +3121,18 @@ int GStreamerOutput::Start(int msTime) {
             }
             if (!m_display) {
 #endif
-#ifdef PLATFORM_OSX
+#ifdef HAS_VIDEO_WINDOW
             // The "kmssink" slot holds whatever drives the primary display;
-            // here that is glimagesink drawing into the slot's window. The
-            // view is fetched now, before the pipeline starts, and handed over
+            // here that is a sink drawing into the slot's window. The handle
+            // is fetched now, before the pipeline starts, and handed over
             // directly - see MacOSShowVideoWindow() for why it must not wait
             // for the sink's prepare-window-handle message.
-            m_kmssink = gst_element_factory_make("glimagesink", "kmsvideosink");
-            void* view = m_kmssink ? MacOSShowVideoWindow(m_streamSlot) : nullptr;
+            m_kmssink = gst_element_factory_make(VIDEO_WINDOW_SINK, "kmsvideosink");
+            void* view = m_kmssink ? ShowVideoWindow(m_streamSlot) : nullptr;
             if (view) {
                 gst_video_overlay_set_window_handle(GST_VIDEO_OVERLAY(m_kmssink), (guintptr)view);
             } else {
-                LogWarn(VB_MEDIAOUT, "GStreamer: could not open the macOS video window; video will open in its own window\n");
+                LogWarn(VB_MEDIAOUT, "GStreamer: could not open the video window; video will open in its own window\n");
             }
 #else
             m_kmssink = gst_element_factory_make("kmssink", "kmsvideosink");
@@ -4618,7 +4618,7 @@ int GStreamerOutput::Stop(void) {
         // Only needed when kmssink is in the primary pipeline (not when
         // PipeWire routing sends HDMI through a consumer pipeline), and
         // pointless after an abandoned teardown (nothing was released).
-        if (!m_teardownAbandoned && !m_macVideoWindow && ((m_kmssink && !m_display) || !m_directConnectorIds.empty())) {
+        if (!m_teardownAbandoned && !m_videoWindow && ((m_kmssink && !m_display) || !m_directConnectorIds.empty())) {
             std::this_thread::sleep_for(std::chrono::milliseconds(150));
             LogDebug(VB_MEDIAOUT, "GStreamerOutput::Stop() - DRM release delay complete\n");
         }
@@ -5862,7 +5862,7 @@ void GStreamerOutput::ReportVideoOutputFailure(const char* sinkName, const std::
     }
     std::string display;
     std::string warning;
-#ifdef PLATFORM_OSX
+#ifdef HAS_VIDEO_WINDOW
     display = "the video window";
 #else
     std::string cardPath = m_hdmiCardPath;
@@ -6264,13 +6264,13 @@ int GStreamerOutput::Close(void) {
     m_videoChain = nullptr;
     m_kmssink = nullptr;     // owned by pipeline bin, already freed
     m_wantHDMI = false;
-#ifdef PLATFORM_OSX
-    if (m_macVideoWindow) {
+#ifdef HAS_VIDEO_WINDOW
+    if (m_videoWindow) {
         // Deferred, and cancelled if the next item opens it again.
-        MacOSHideVideoWindowSoon(m_streamSlot);
+        HideVideoWindowSoon(m_streamSlot);
     }
 #endif
-    m_macVideoWindow = false;
+    m_videoWindow = false;
 
     // Consumers already stopped before pipeline NULL; just clear state
     m_videoPipeWireRouting = false;

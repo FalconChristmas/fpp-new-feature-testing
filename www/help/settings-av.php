@@ -62,6 +62,9 @@
     <li><b>Ignore Media Sync Packets</b> (checkbox, Remote only) — Remote starts/stops video with the Player but does not chase sync during playback. Smoother but may drift.</li>
 </ul>
 
+<h4>Video window (Mac and Windows)</h4>
+<p>On a Mac or a Windows computer, videos whose <b>Video Out</b> is the default play in a window named <b>FPP Video Output</b>. It opens when a video starts, closes shortly after the last one ends, and opens again where you left it, so it can be put on a projector once and stay there. On Windows, double-click it or press <b>F11</b> for full screen, and again (or <b>Esc</b>) to go back; FPP remembers that too. On a Mac, use the green button. The display does not go to sleep while a video is playing.</p>
+
 <h4>HDMI Display (Raspberry Pi and BeagleBone, both modes)</h4>
 <ul>
     <li><b>Force HDMI Display</b> (checkbox, Raspberry Pi) — Force HDMI as default display. Needed if HDMI is not detected at boot or was dark when the Pi started. When on, composite output is unavailable until disabled. <i>Reboot required.</i></li>

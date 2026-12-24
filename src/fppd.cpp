@@ -109,6 +109,7 @@
 #include "mediaoutput/MediaOutputStatus.h"
 #include "mediaoutput/VideoInputManager.h"
 #include "mediaoutput/VideoOutputManager.h"
+#include "mediaoutput/VideoWindow.h"
 #include "mediaoutput/mediaoutput.h"
 #include "overlays/PixelOverlay.h"
 #include "playlist/Playlist.h"
@@ -2692,7 +2693,7 @@ static void KeepComputerAwake() {
 #ifdef PLATFORM_OSX
     MacOSKeepAwake(working);
 #else
-    fpp_keep_awake(working);
+    fpp_keep_awake(working, VideoWindowVisible());
 #endif
 }
 #endif
