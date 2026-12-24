@@ -1,0 +1,127 @@
+#############################################################################
+# Builds the macOS and Windows apps, starts each one and checks that it works
+# (SD/check-desktop-app.py): fppd and the web pages come up, fppd comes back
+# after a crash and leaves a readable report, and the app quits cleanly.
+#
+# The apps are not signed with a Developer ID or notarized, and nothing is
+# published: the ones to hand out are built with SD/macOS-App/build-dmg.sh and
+# SD/Windows-App/build-app.ps1.  No secrets are used.
+#############################################################################
+
+name: Desktop Apps
+
+on:
+  push:
+    branches:
+      - fpp-11
+      - master
+    paths-ignore: &ignored
+      - "docs/**"
+      - "*.md"
+      - ".claude/**"
+      - "docker/**"
+  pull_request:
+    paths-ignore: *ignored
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Only the newest commit of a branch matters.
+concurrency:
+  group: desktop-apps-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS app
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      FPP_DEPS_CACHE: ${{ github.workspace }}/../fpp-dependencies
+    steps:
+      # The tags and the commits since: the version comes from git describe.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - uses: actions/cache@v5
+        with:
+          path: ${{ env.FPP_DEPS_CACHE }}
+          key: fpp-dependencies-macos-${{ hashFiles('SD/desktop-deps/VERSION') }}
+
+      - name: Install rsvg-convert, for the app's icon
+        run: brew install librsvg
+
+      - name: Build FPP
+        run: SD/macOS-App/make-fpp.sh
+
+      - name: Build the app
+        run: SD/macOS-App/build-app.sh -o "$RUNNER_TEMP/app" --deps - --adhoc --no-notarize
+
+      - name: Check the app
+        run: python3 SD/check-desktop-app.py "$RUNNER_TEMP/app/FPP.app" --logs "$RUNNER_TEMP/logs"
+
+      - name: Keep the logs of a failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: macos-logs
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  windows:
+    name: Windows app
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    env:
+      FPP_DEPS_CACHE: ${{ github.workspace }}\..\fpp-dependencies
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - uses: actions/cache@v5
+        with:
+          path: ${{ env.FPP_DEPS_CACHE }}
+          key: fpp-dependencies-windows-${{ hashFiles('SD/desktop-deps/VERSION') }}
+
+      - name: Build FPP
+        run: '& SD\Windows-App\build-fpp.ps1; exit $LASTEXITCODE'
+
+      - name: Build the app and its installer
+        run: '& SD\Windows-App\build-app.ps1 -Out "$env:RUNNER_TEMP\app"; exit $LASTEXITCODE'
+
+      - name: Install it
+        run: |
+          $setup = (Get-ChildItem "$env:RUNNER_TEMP\app\FPP-Setup-*.exe").FullName
+          $p = Start-Process $setup '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$env:RUNNER_TEMP\setup.log`"" -Wait -PassThru
+          if ($p.ExitCode) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 40; exit $p.ExitCode }
+
+      - name: Check the installed app
+        run: |
+          python SD\check-desktop-app.py "$env:ProgramFiles\FPP\FPP.exe" --logs "$env:RUNNER_TEMP\logs"
+          exit $LASTEXITCODE
+
+      - name: Uninstall it
+        run: |
+          Start-Process "$env:ProgramFiles\FPP\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          for ($i = 0; $i -lt 60 -and (Test-Path "$env:ProgramFiles\FPP"); $i++) { Start-Sleep -Milliseconds 500 }
+          if (Test-Path "$env:ProgramFiles\FPP") { Get-ChildItem "$env:ProgramFiles\FPP" -Recurse | Select-Object -First 20 FullName; throw 'files were left behind' }
+
+      - name: Keep the logs of a failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-logs
+          path: |
+            ${{ runner.temp }}\logs
+            ${{ runner.temp }}\setup.log
+          if-no-files-found: ignore
+          retention-days: 14
