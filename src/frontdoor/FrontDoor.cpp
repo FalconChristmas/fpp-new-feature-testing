@@ -1170,6 +1170,7 @@ int main(int argc, char** argv) {
         });
     }
     if (!cfg.runFppd.program.empty()) {
+        cfg.runFppd.media = cfg.media;
         startSupervisor(cfg.runFppd);
     }
     if (openUi) {

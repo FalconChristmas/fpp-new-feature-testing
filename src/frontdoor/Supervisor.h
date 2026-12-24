@@ -20,9 +20,15 @@
 // plugins, and a banner naming the plugin it was loading when it died).  When
 // it keeps dying in safe mode too, it is left stopped: the UI still works
 // without it, and starting it from the UI tries again from the beginning.
+//
+// Around fppd it does what fppd's systemd unit does through fppinit: runs the
+// plugins' scripts/preStart.sh, postStart.sh, preStop.sh and postStop.sh and the
+// user's scripts/UserCallbackHook.sh.  And it does logrotate's work: a log in
+// the media folder that passes 10 MB becomes <name>.1, up to <name>.4.
 
 #include <sys/types.h>
 
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -31,6 +37,7 @@ namespace frontdoor {
 struct SupervisorConfig {
     std::string program;           // fppd
     std::vector<std::string> args; // after "-f", before "--safe-mode"
+    std::string media;             // the media folder: its scripts and logs
 };
 
 void startSupervisor(const SupervisorConfig& config);
@@ -57,8 +64,9 @@ pid_t spawnChild(const std::vector<std::string>& args, const std::string& dir = 
 
 // Runs a program as spawnChild() does and waits for it, up to timeoutSeconds
 // (then its process group is killed).  Its exit status, or -1 when it could
-// not be started, was killed or ran out of time.
-int runAndWait(const std::vector<std::string>& args, int timeoutSeconds);
+// not be started, was killed or ran out of time.  It is killed early once
+// *abandon is set.
+int runAndWait(const std::vector<std::string>& args, int timeoutSeconds, const std::atomic<bool>* abandon = nullptr);
 
 // The desktop app keeps a record of each child it starts, in dir: a file
 // named for its pid holding its program's path.  A front door that is killed

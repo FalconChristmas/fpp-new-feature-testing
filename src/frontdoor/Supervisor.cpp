@@ -28,12 +28,14 @@
 #include <cstdlib>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cerrno>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -53,6 +55,13 @@ constexpr auto STABLE_RUN = std::chrono::seconds(60);
 constexpr int MAX_PAUSE_SECONDS = 30;
 // How long a stop waits for fppd to finish before it is killed.
 constexpr auto STOP_WAIT = std::chrono::seconds(20);
+// How long all the scripts run before fppd starts, or before and after it
+// stops, have between them.
+constexpr int START_HOOK_SECONDS = 60;
+constexpr int STOP_HOOK_SECONDS = 5;
+constexpr long long LOG_ROTATE_SIZE = 10 * 1024 * 1024;
+constexpr int LOGS_KEPT = 4;
+constexpr auto LOG_CHECK = std::chrono::seconds(60);
 
 struct State {
     SupervisorConfig config;
@@ -69,11 +78,17 @@ struct State {
     // Bumped each time a process ends, so a stop can wait for its own.
     unsigned long ended = 0;
     std::thread thread;
+    std::thread logThread;
 };
 
 std::mutex lock;
 std::condition_variable changed;
 State state;
+// The UI's Start, Stop and Restart, one at a time: a stop lets go of lock
+// while the scripts run.  Always taken before lock.
+std::mutex control;
+// Set as fppd is to stop: scripts still running for its start are ended.
+std::atomic<bool> abandonStart{ false };
 
 void say(const std::string& message) {
     fprintf(stderr, "fpp-frontdoor: %s\n", message.c_str());
@@ -228,7 +243,7 @@ pid_t spawnChild(const std::vector<std::string>& args, const std::string& dir) {
 #endif
 }
 
-int runAndWait(const std::vector<std::string>& args, int timeoutSeconds) {
+int runAndWait(const std::vector<std::string>& args, int timeoutSeconds, const std::atomic<bool>* abandon) {
     pid_t pid = spawnChild(args);
     if (pid < 0) {
         return -1;
@@ -243,7 +258,7 @@ int runAndWait(const std::vector<std::string>& args, int timeoutSeconds) {
             forget(pid);
             return -1;
         }
-        if (waited >= timeoutSeconds * 1000) {
+        if (waited >= timeoutSeconds * 1000 || (abandon && *abandon)) {
             kill(-pid, SIGKILL);
             reap(pid);
             return -1;
@@ -255,6 +270,114 @@ int runAndWait(const std::vector<std::string>& args, int timeoutSeconds) {
 }
 
 namespace {
+
+bool exists(const std::string& path) {
+    struct stat st;
+    return stat(path.c_str(), &st) == 0;
+}
+
+// Runs name's scripts in turn: the user's hook first for what comes before
+// (preStart, preStop) and last for what comes after, as fppinit does.  Not
+// while holding lock.
+void runHooks(const std::string& name, bool userFirst, bool plugins, int seconds, const std::atomic<bool>* abandon) {
+    const std::string& media = state.config.media;
+    if (media.empty()) {
+        return;
+    }
+    auto deadline = Clock::now() + std::chrono::seconds(seconds);
+    auto run = [&](const std::string& what, const std::vector<std::string>& script) {
+        int left = (int)std::chrono::duration_cast<std::chrono::seconds>(deadline - Clock::now()).count();
+        if (abandon && *abandon) {
+            return;
+        }
+        if (left <= 0) {
+            say("no time left for " + what);
+            return;
+        }
+        say("running " + what);
+        std::vector<std::string> args;
+#if !defined(PLATFORM_WINDOWS)
+        // As scripts/functions does: it need not be executable.
+        args.push_back("/bin/bash");
+#endif
+        args.insert(args.end(), script.begin(), script.end());
+        int rc = runAndWait(args, left, abandon);
+        if (rc != 0) {
+            say(what + (rc < 0 ? " did not finish" : " exited with status " + std::to_string(rc)));
+        }
+    };
+    const std::string user = media + "/scripts/UserCallbackHook.sh";
+    if (userFirst && exists(user)) {
+        run("UserCallbackHook.sh " + name, { user, name });
+    }
+    std::vector<std::string> names;
+    if (DIR* d = plugins ? opendir((media + "/plugins").c_str()) : nullptr) {
+        while (dirent* e = readdir(d)) {
+            if (e->d_name[0] != '.') {
+                names.push_back(e->d_name);
+            }
+        }
+        closedir(d);
+    }
+    std::sort(names.begin(), names.end());
+    for (auto& plugin : names) {
+        std::string script = media + "/plugins/" + plugin + "/scripts/" + name + ".sh";
+        if (exists(script)) {
+            run("the plugin " + plugin + "'s " + name + ".sh", { script });
+        }
+    }
+    if (!userFirst && exists(user)) {
+        run("UserCallbackHook.sh " + name, { user, name });
+    }
+}
+
+// Copies a log to <name>.1 and empties it, for a writer that keeps the file
+// open and would go on writing to it under its new name.
+bool copyAndEmpty(const std::string& from, const std::string& to) {
+    std::ifstream in(from, std::ios::binary);
+    std::ofstream out(to, std::ios::binary | std::ios::trunc);
+    out << in.rdbuf();
+    out.close();
+    in.close();
+    return out && std::ofstream(from, std::ios::binary | std::ios::trunc).good();
+}
+
+void rotateLogs(const std::string& dir) {
+    std::vector<std::string> big;
+    if (DIR* d = opendir(dir.c_str())) {
+        while (dirent* e = readdir(d)) {
+            std::string name = e->d_name;
+            struct stat st;
+            // fpp-app.log is the app's own, which sees to it.
+            if (name.size() > 4 && name.compare(name.size() - 4, 4, ".log") == 0 && name != "fpp-app.log" &&
+                stat((dir + "/" + name).c_str(), &st) == 0 && S_ISREG(st.st_mode) && (long long)st.st_size > LOG_ROTATE_SIZE) {
+                big.push_back(dir + "/" + name);
+            }
+        }
+        closedir(d);
+    }
+    for (auto& log : big) {
+        for (int i = LOGS_KEPT; i > 1; --i) {
+            rename((log + "." + std::to_string(i - 1)).c_str(), (log + "." + std::to_string(i)).c_str());
+        }
+        const std::string php = "/php-fpm.log";
+        bool held = log.size() > php.size() && log.compare(log.size() - php.size(), php.size(), php) == 0;
+        if (held ? !copyAndEmpty(log, log + ".1") : rename(log.c_str(), (log + ".1").c_str()) != 0) {
+            say("could not rotate " + log + ": " + strerror(errno));
+        }
+    }
+}
+
+void keepLogs() {
+    std::unique_lock<std::mutex> l(lock);
+    const std::string dir = state.config.media + "/logs";
+    while (!state.quit) {
+        l.unlock();
+        rotateLogs(dir);
+        l.lock();
+        changed.wait_for(l, LOG_CHECK, [] { return state.quit; });
+    }
+}
 
 int pauseSeconds(int crashes) {
     int s = 1;
@@ -324,6 +447,13 @@ void run() {
             continue;
         }
         bool safe = state.safeMode;
+        abandonStart = false;
+        l.unlock();
+        runHooks("preStart", true, !safe, START_HOOK_SECONDS, &abandonStart);
+        l.lock();
+        if (state.quit || !state.wanted || state.safeMode != safe || abandonStart) {
+            continue; // stopped, or told to start over, meanwhile
+        }
         pid_t pid = spawn(safe);
         if (pid < 0) {
             say(std::string("could not start fppd: ") + strerror(errno));
@@ -335,21 +465,33 @@ void run() {
         auto started = Clock::now();
         changed.notify_all();
         l.unlock();
+        std::thread after([safe] { runHooks("postStart", false, !safe, START_HOOK_SECONDS, &abandonStart); });
         int st = reap(pid);
+        abandonStart = true;
+        after.join();
         l.lock();
         ended(st, started);
         changed.notify_all();
     }
 }
 
-// Ends the running fppd and waits for it.  Holds the lock (through l).
+// Ends the running fppd and waits for it.  Holds the lock (through l), but
+// not while the scripts run; its callers hold control.
 void stopLocked(std::unique_lock<std::mutex>& l) {
     state.wanted = false;
+    abandonStart = true;
     if (state.pid == 0) {
         return;
     }
     pid_t pid = state.pid;
     unsigned long was = state.ended;
+    const bool plugins = !state.safeMode;
+    l.unlock();
+    runHooks("preStop", true, plugins, STOP_HOOK_SECONDS, nullptr);
+    l.lock();
+    if (state.ended != was) {
+        return; // it ended by itself meanwhile
+    }
     // SIGCONT too: a stopped (SIGSTOP) fppd cannot act on SIGTERM.
     kill(pid, SIGCONT);
     kill(pid, SIGTERM);
@@ -358,6 +500,9 @@ void stopLocked(std::unique_lock<std::mutex>& l) {
         kill(pid, SIGKILL);
         changed.wait(l, [&] { return state.ended != was; });
     }
+    l.unlock();
+    runHooks("postStop", false, plugins, STOP_HOOK_SECONDS, nullptr);
+    l.lock();
 }
 
 void startLocked() {
@@ -376,6 +521,15 @@ void startSupervisor(const SupervisorConfig& config) {
     std::lock_guard<std::mutex> l(lock);
     state.config = config;
     state.active = true;
+    if (!config.media.empty()) {
+        // For the scripts, which fppinit's unit gives them too.
+        std::string src = realPath(config.program);
+        src = src.substr(0, src.find_last_of("/\\"));
+        setenv("SRCDIR", src.c_str(), 1);
+        setenv("FPPDIR", src.substr(0, src.find_last_of("/\\")).c_str(), 1);
+        setenv("MEDIADIR", config.media.c_str(), 1);
+        state.logThread = std::thread(keepLogs);
+    }
     state.thread = std::thread(run);
 }
 
@@ -435,6 +589,7 @@ void startHelper(const std::string& name, const std::vector<std::string>& args) 
 }
 
 void stopSupervisor() {
+    std::lock_guard<std::mutex> c(control);
     std::unique_lock<std::mutex> l(lock);
     if (state.active) {
         stopLocked(l);
@@ -442,6 +597,9 @@ void stopSupervisor() {
         changed.notify_all();
         l.unlock();
         state.thread.join();
+        if (state.logThread.joinable()) {
+            state.logThread.join();
+        }
         l.lock();
     }
     helpersQuit = true;
@@ -466,6 +624,7 @@ void stopSupervisor() {
 }
 
 bool fppdStart() {
+    std::lock_guard<std::mutex> c(control);
     std::lock_guard<std::mutex> l(lock);
     if (state.pid != 0) {
         return false;
@@ -475,12 +634,14 @@ bool fppdStart() {
 }
 
 void fppdStop() {
+    std::lock_guard<std::mutex> c(control);
     std::unique_lock<std::mutex> l(lock);
     stopLocked(l);
     state.nextStart = Clock::now();
 }
 
 void fppdRestart() {
+    std::lock_guard<std::mutex> c(control);
     std::unique_lock<std::mutex> l(lock);
     stopLocked(l);
     startLocked();
