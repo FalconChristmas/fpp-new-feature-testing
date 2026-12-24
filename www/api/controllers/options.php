@@ -241,31 +241,18 @@ function GetOptions_AudioOutputDevice($fulllist = false)
         return json(GetOptions_PipeWireNodes('Audio/Sink', 'node.description'));
     }
 
-    if ($settings["Platform"] == "Windows") {
-        // fppd plays through the output Windows has chosen.
-        return json(array("--System Default--" => "--System Default--"));
-    } else if ($settings["Platform"] == "MacOS") {
-        exec("system_profiler SPAudioDataType", $output);
-        $cards = array();
-        $cards["--System Default--"] = "--System Default--";
-        $curCard = "";
-        foreach ($output as $line) {
-            $tline = trim($line);
-            if ($tline != "" && $tline != "Audio:" && $tline != "Device:") {
-                if (str_ends_with($tline, ":")) {
-                    $curCard = rtrim($tline, ":");
-                } else {
-                    $values = explode(':', $tline);
-                    $key = trim($values[0]);
-                    if ($key == "Output Source") {
-                        $cards[$curCard] = $curCard;
-                    } else if ($key == "Default Output Device") {
-
-                    }
-                }
-            }
+    if (PlatformIsDesktopOS()) {
+        $aliases = LoadAudioCardAliases();
+        $cards = array("--System Default--" => "--System Default--");
+        $outputs = DesktopAudioOutputs();
+        foreach ($outputs as $name) {
+            $cards[ApplyAudioCardAlias($name, $name, $aliases)] = $name;
         }
-        unset($output);
+        // Still the choice while it is unplugged: saving the page keeps it.
+        $chosen = $settings['AudioOutput'] ?? '';
+        if ($chosen !== '' && !in_array($chosen, $cards, true)) {
+            $cards[$chosen . ($outputs ? ' (not connected)' : '')] = $chosen;
+        }
         return json($cards);
     } else {
         $CurrentCard = GetAudioCurrentCard();

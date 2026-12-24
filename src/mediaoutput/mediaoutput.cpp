@@ -136,7 +136,6 @@ static int resolveAudioOutputCardNum() {
 #ifdef __linux__
 // Warning ID for "configured audio output card is missing". Kept distinct so
 // the warning can be added/removed idempotently as the card comes and goes.
-static constexpr int AUDIO_CARD_MISSING_WARNING_ID = 58;
 
 // Is the given stable ALSA card ID currently listed in /proc/asound/cards?
 static bool alsaCardIdPresent(const std::string& id) {

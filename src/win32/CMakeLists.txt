@@ -317,7 +317,6 @@ fpp_program(fsequtils
     fseq/FSEQUtils.cpp
     log.cpp
     Warnings.cpp
-    win32/WinAudio.cpp
     win32/WinPosix.cpp
     win32/WinSerial.cpp
 )
@@ -330,7 +329,6 @@ fpp_program(fppmm
     common_mini.cpp
     fppmm.cpp
     log.cpp
-    win32/WinAudio.cpp
     win32/WinPosix.cpp
     win32/WinSerial.cpp
 )

@@ -75,6 +75,7 @@ extern std::atomic_int fppdStopSignalled;
 #include "Sequence.h"
 #include "Variables.h"
 #include "Warnings.h"
+#include "config.h"
 #include "common.h"
 #include "e131bridge.h"
 #include "effects.h"
@@ -1619,6 +1620,14 @@ HttpResponsePtr PlayerResource::render_GET(const HttpRequestPtr& req) {
         }
         result["volume"] = getVolume();
         SetOKResult(result, "");
+#ifdef HAS_DESKTOP_AUDIO_DEVICES
+    } else if (url == "audio/outputs") {
+        result["outputs"] = Json::Value(Json::arrayValue);
+        for (auto& d : DesktopAudioDevices()) {
+            result["outputs"].append(d.first);
+        }
+        SetOKResult(result, "");
+#endif
     } else if (url == "sequence") {
         LogDebug(VB_HTTP, "API - Getting list of running sequences\n");
     } else if (url == "mqtt/cache") {

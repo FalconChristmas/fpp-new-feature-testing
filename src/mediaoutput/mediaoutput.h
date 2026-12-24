@@ -81,6 +81,9 @@ bool IsExtensionAudio(const std::string& ext);
 // where the user's choice does (the missing-card warning, the settings UI).
 std::string GetEffectiveAudioOutput();
 
+// The chosen audio output is not connected.
+inline constexpr int AUDIO_CARD_MISSING_WARNING_ID = 58;
+
 // volume control
 void setVolume(int volume);
 int getVolume(void);

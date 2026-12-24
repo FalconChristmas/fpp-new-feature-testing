@@ -24,6 +24,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "config.h"
 #include "settings.h"
 
 typedef uint32_t UInt32;
@@ -148,91 +149,82 @@ bool hasOutputChannels(AudioDeviceID id) {
     return outputChannelCount > 0;
 }
 
-// The volume is set from the media worker and read from the HTTP threads, and
-// both look the device up here.
-static std::mutex OUT_DEVICE_LOCK;
-static std::map<std::string, AudioDeviceID> OUT_DEVICE_MAP;
-
-static AudioDeviceID getAudioDeviceID(const char* deviceName) {
-    std::string dn = deviceName;
-    std::lock_guard<std::mutex> lock(OUT_DEVICE_LOCK);
-    if (OUT_DEVICE_MAP.find(dn) == OUT_DEVICE_MAP.end()) {
-        UInt32 propertySize = 0;
-        AudioObjectID defaultID = kAudioObjectSystemObject;
-
-        // Get address for all hardware devices
-        AudioObjectPropertyAddress devicesAddress = {
-            kAudioHardwarePropertyDevices,
-            kAudioObjectPropertyScopeGlobal,
-            kAudioObjectPropertyElementMain
-        };
-
-        // Retreive property size within devices address
-        std::vector<AudioDeviceID> ids;
-        if (AudioObjectGetPropertyDataSize(defaultID, &devicesAddress, 0, nullptr, &propertySize) == kAudioNoErr) {
-            ids.resize(propertySize / sizeof(AudioObjectID));
-        }
-
-        // Populate ids from devices address.  The list can shrink between the
-        // two calls, so keep only what was written.
-        if (!ids.empty()) {
-            propertySize = ids.size() * sizeof(AudioObjectID);
-            if (AudioObjectGetPropertyData(defaultID, &devicesAddress, 0, nullptr, &propertySize, ids.data()) == kAudioNoErr) {
-                ids.resize(std::min(ids.size(), (size_t)(propertySize / sizeof(AudioObjectID))));
-            } else {
-                ids.clear();
-            }
-        }
-
-        for (size_t i = 0; i < ids.size(); i++) {
-            if (hasOutputChannels(ids[i])) {
-                char name[256];
-                UInt32 nameSize = sizeof(name) - 1;
-
-                AudioObjectPropertyAddress deviceNameAddress = {
-                    kAudioDevicePropertyDeviceName,
-                    kAudioObjectPropertyScopeGlobal,
-                    kAudioObjectPropertyElementMain
-                };
-
-                // Get device name from id.  Nothing promises a terminator
-                // within the size given, and a failed call writes nothing.
-                if (AudioObjectGetPropertyData(ids[i], &deviceNameAddress, 0, nullptr, &nameSize, (char*)name) != kAudioNoErr) {
-                    continue;
-                }
-                name[std::min(nameSize, (UInt32)(sizeof(name) - 1))] = 0;
-                // Check if names match
-                if (strcmp(deviceName, (char*)name) == 0) {
-                    OUT_DEVICE_MAP[dn] = ids[i];
-                    return ids[i];
-                }
-            }
-        }
-        // Get address for default output device
-        AudioObjectPropertyAddress deviceAddress = {
-            kAudioHardwarePropertyDefaultOutputDevice,
-            kAudioObjectPropertyScopeGlobal,
-            kAudioObjectPropertyElementMain
-        };
-        UInt32 didSize = sizeof(defaultID);
-        if (AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &deviceAddress, 0, nullptr, &didSize, &defaultID) != kAudioNoErr) {
-            // not cached, so the next call asks again rather than keeping the
-            // system object as this name's device until fppd restarts
-            return kAudioObjectSystemObject;
-        }
-        OUT_DEVICE_MAP[dn] = defaultID;
+static AudioDeviceID defaultOutputDevice() {
+    AudioObjectPropertyAddress address = {
+        kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    AudioDeviceID id = kAudioObjectSystemObject;
+    UInt32 size = sizeof(id);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &size, &id) != kAudioNoErr) {
+        return kAudioObjectSystemObject;
     }
-    return OUT_DEVICE_MAP[dn];
+    return id;
+}
+
+std::vector<std::pair<std::string, std::string>> DesktopAudioDevices() {
+    std::vector<std::pair<std::string, std::string>> found;
+    AudioObjectPropertyAddress devicesAddress = {
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    UInt32 size = 0;
+    std::vector<AudioDeviceID> ids;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &devicesAddress, 0, nullptr, &size) == kAudioNoErr) {
+        ids.resize(size / sizeof(AudioObjectID));
+    }
+    // The list can shrink between the two calls, so keep only what was written.
+    size = ids.size() * sizeof(AudioObjectID);
+    if (ids.empty() || AudioObjectGetPropertyData(kAudioObjectSystemObject, &devicesAddress, 0, nullptr, &size, ids.data()) != kAudioNoErr) {
+        return found;
+    }
+    ids.resize(std::min(ids.size(), (size_t)(size / sizeof(AudioObjectID))));
+
+    std::map<std::string, int> seen;
+    for (AudioDeviceID id : ids) {
+        if (!hasOutputChannels(id)) {
+            continue;
+        }
+        char name[256];
+        UInt32 nameSize = sizeof(name) - 1;
+        AudioObjectPropertyAddress nameAddress = {
+            kAudioDevicePropertyDeviceName,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain
+        };
+        // Nothing promises a terminator within the size given, and a failed
+        // call writes nothing.
+        if (AudioObjectGetPropertyData(id, &nameAddress, 0, nullptr, &nameSize, name) != kAudioNoErr) {
+            continue;
+        }
+        name[std::min(nameSize, (UInt32)(sizeof(name) - 1))] = 0;
+        std::string n = name;
+        if (int c = ++seen[n]; c > 1) {
+            n += " (" + std::to_string(c) + ")"; // two of the same
+        }
+        found.emplace_back(n, std::to_string(id));
+    }
+    return found;
+}
+
+// Looked up each time: ids change as devices come and go, and the default as
+// the user picks another.
+static AudioDeviceID getAudioDeviceID() {
+    std::string dev = getSetting("AudioOutput", DEFAULT_AUDIO_DEVICE);
+    if (dev != DEFAULT_AUDIO_DEVICE && !dev.empty()) {
+        for (auto& d : DesktopAudioDevices()) {
+            if (d.first == dev) {
+                return (AudioDeviceID)std::stoul(d.second);
+            }
+        }
+    }
+    return defaultOutputDevice();
 }
 
 void MacOSSetVolume(int fvol) {
-    std::string dev = getSetting("AudioOutput", "--System Default--");
-    AudioDeviceID id;
-    if (dev != "--System Default--") {
-        id = getAudioDeviceID(dev.c_str());
-    } else {
-        id = getAudioDeviceID("");
-    }
+    AudioDeviceID id = getAudioDeviceID();
 
     float volume = fvol;
     volume /= 100.0f;
@@ -249,13 +241,7 @@ void MacOSSetVolume(int fvol) {
 }
 
 int MacOSGetVolume() {
-    std::string dev = getSetting("AudioOutput", "--System Default--");
-    AudioDeviceID id;
-    if (dev != "--System Default--") {
-        id = getAudioDeviceID(dev.c_str());
-    } else {
-        id = getAudioDeviceID("");
-    }
+    AudioDeviceID id = getAudioDeviceID();
     float volume = 0;
 
     UInt32 volumeSize = sizeof(volume);

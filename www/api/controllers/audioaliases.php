@@ -68,30 +68,14 @@ function GetAudioCardAliases()
     $aliases = LoadAudioCardAliases();
     $cards = array();
 
-    if (isset($settings["Platform"]) && $settings["Platform"] == "Windows") {
-        // Only the output Windows has chosen (GetOptions_AudioOutputDevice)
-    } else if (isset($settings["Platform"]) && $settings["Platform"] == "MacOS") {
-        // macOS: list audio devices via system_profiler
-        exec("system_profiler SPAudioDataType", $output);
-        $curCard = "";
-        foreach ($output as $line) {
-            $tline = trim($line);
-            if ($tline != "" && $tline != "Audio:" && $tline != "Device:") {
-                if (str_ends_with($tline, ":")) {
-                    $curCard = rtrim($tline, ":");
-                } else {
-                    $values = explode(':', $tline);
-                    $key = trim($values[0]);
-                    if ($key == "Output Source" && $curCard != "") {
-                        $cards[] = array(
-                            "cardNum" => -1,
-                            "cardId" => $curCard,
-                            "cardName" => $curCard,
-                            "alias" => isset($aliases[$curCard]) ? $aliases[$curCard] : ""
-                        );
-                    }
-                }
-            }
+    if (PlatformIsDesktopOS()) {
+        foreach (DesktopAudioOutputs() as $name) {
+            $cards[] = array(
+                "cardNum" => -1,
+                "cardId" => $name,
+                "cardName" => $name,
+                "alias" => isset($aliases[$name]) ? $aliases[$name] : ""
+            );
         }
         return json(array("cards" => $cards, "aliases" => $aliases));
     }

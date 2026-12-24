@@ -271,6 +271,11 @@ function PutSetting()
         unset($output);
     } else if ($setting == "AudioOutput") {
         SetAudioOutput($value);
+        if (PlatformIsDesktopOS() && strpos($value, ',') === false) {
+            // For the next track.  A name with a comma can't go this way: fppd
+            // reads it from the settings file, a second or two later.
+            SendCommand("SetSetting,$setting,$value,");
+        }
         // In Simple PipeWire mode, the AudioOutput selection drives the
         // synthesised PipeWire audio group config — re-apply it now.
         $settings[$setting] = $value;

@@ -2882,6 +2882,36 @@
         }
       }
     },
+    "/api/fppd/audio/outputs": {
+      "get": {
+        "tags": [
+          "fppd"
+        ],
+        "summary": "fppd/audio/outputs",
+        "description": "List the names of the audio output devices connected to the computer, as the `AudioOutput` setting takes them. macOS and Windows only.",
+        "responses": {
+          "200": {
+            "description": "Object with an `outputs` array of device names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "Status": "OK",
+                  "respCode": 200,
+                  "Message": "",
+                  "outputs": [
+                    "MacBook Pro Speakers",
+                    "USB Audio Device"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/fppd/condition/preview": {
       "get": {
         "tags": [

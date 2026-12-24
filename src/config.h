@@ -1,11 +1,23 @@
 #pragma once
 
+#if defined(PLATFORM_OSX) || defined(PLATFORM_WINDOWS)
+#include <string>
+#include <utility>
+#include <vector>
+#endif
+
 #ifdef PLATFORM_OSX
 
 #define SHLIB_EXT ".dylib"
 
 extern void MacOSSetVolume(int v);
 extern int MacOSGetVolume();
+// The AudioOutput setting on a desktop: a device by name, or DEFAULT_AUDIO_DEVICE.
+#define HAS_DESKTOP_AUDIO_DEVICES
+#define DEFAULT_AUDIO_DEVICE "--System Default--"
+// The connected output devices: names, and what the GStreamer sink wants as
+// its device.
+extern std::vector<std::pair<std::string, std::string>> DesktopAudioDevices();
 #define USE_FRAMEBUFFER_SOCKET
 
 #elif defined(PLATFORM_WINDOWS)
@@ -14,6 +26,10 @@ extern int MacOSGetVolume();
 
 extern void WindowsSetVolume(int v);
 extern int WindowsGetVolume();
+// As for macOS, above.
+#define HAS_DESKTOP_AUDIO_DEVICES
+#define DEFAULT_AUDIO_DEVICE "--System Default--"
+extern std::vector<std::pair<std::string, std::string>> DesktopAudioDevices();
 #define USE_FRAMEBUFFER_SOCKET
 
 #else

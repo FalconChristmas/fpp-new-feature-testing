@@ -56,6 +56,17 @@ function PlatformIsDesktopOS()
     return in_array($settings['Platform'] ?? '', array('MacOS', 'Windows'), true);
 }
 
+/**
+ * The audio outputs of a Mac or Windows computer, by name, as fppd has them;
+ * empty while fppd is not running.
+ */
+function DesktopAudioOutputs()
+{
+    $ctx = stream_context_create(array('http' => array('timeout' => 3)));
+    $data = @json_decode((string) @file_get_contents('http://127.0.0.1:32322/fppd/audio/outputs', false, $ctx), true);
+    return is_array($data) && isset($data['outputs']) && is_array($data['outputs']) ? $data['outputs'] : array();
+}
+
 /** The kinds of file that go in the scripts folder and can be run, for a person to read. */
 function ScriptFileKinds()
 {
@@ -1861,6 +1872,9 @@ function PrintSetting($setting, $callback = '', $options = array(), $plugin = ''
     if (ShouldPrintSetting($s)) {
         $restart = isset($s['restart']) ? $s['restart'] : 0;
         $reboot = isset($s['reboot']) ? $s['reboot'] : 0;
+        if ($setting == 'AudioOutput' && PlatformIsDesktopOS()) {
+            $reboot = 0; // the next track plays there
+        }
         $suffix = isset($s['suffix']) ? $s['suffix'] : '';
         $labelClass = isset($s['labelClass']) ? $s['labelClass'] : 'col-md-4 col-lg-3 col-xxxl-2';
         $fieldClass = isset($s['fieldClass']) ? $s['fieldClass'] : 'col-md';

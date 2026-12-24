@@ -15,6 +15,7 @@
 #include "fpp-json.h"
 
 #include "Warnings.h" // WarningHolder -- needed directly for NOPCH builds
+#include "../config.h"
 #include <cmath>
 
 #include "GStreamerOut.h"
@@ -1668,7 +1669,7 @@ std::string GStreamerOutput::PipeWireSinkNameForSlot(int slot) {
 // autoaudiosink so playback always works.  Result is cached; must be
 // called after gst_init().
 static const char* GetAlsaDirectSinkName() {
-#if defined(PLATFORM_OSX) || defined(PLATFORM_WINDOWS)
+#ifdef HAS_DESKTOP_AUDIO_DEVICES
     // No ALSA; autoaudiosink picks osxaudiosink or wasapi2sink (the default
     // output device), and there is no slow pulsesink probe to avoid.
     return "autoaudiosink";
@@ -1687,6 +1688,63 @@ static const char* GetAlsaDirectSinkName() {
         }
     }
     return cached;
+}
+
+#ifdef HAS_DESKTOP_AUDIO_DEVICES
+// The device AudioOutput names, as the sink wants it.  Empty for the default
+// one, which is also what plays while the chosen one is not connected; the
+// warning about that goes away when it is back at a later track's start.
+static std::string DesktopSinkDevice() {
+    static std::mutex lock;
+    static std::string warning;
+    std::lock_guard<std::mutex> l(lock);
+    std::string wanted = getSetting("AudioOutput", DEFAULT_AUDIO_DEVICE), found, missing;
+    if (!wanted.empty() && wanted != DEFAULT_AUDIO_DEVICE) {
+        for (auto& d : DesktopAudioDevices()) {
+            if (d.first == wanted) {
+                found = d.second;
+            }
+        }
+        if (found.empty()) {
+            missing = "Audio output device '" + wanted + "' is not connected. The sound plays on this computer's default output instead.";
+        }
+    }
+    if (missing != warning) {
+        if (!warning.empty()) {
+            WarningHolder::RemoveWarning(AUDIO_CARD_MISSING_WARNING_ID, warning);
+        }
+        if (!missing.empty()) {
+            LogWarn(VB_MEDIAOUT, "%s\n", missing.c_str());
+            WarningHolder::AddWarning(AUDIO_CARD_MISSING_WARNING_ID, missing);
+        }
+        warning = missing;
+    }
+    return found;
+}
+#endif
+
+// The sink that plays straight to an audio device, without PipeWire.
+static GstElement* MakeDirectAudioSink(const char* name) {
+#ifdef HAS_DESKTOP_AUDIO_DEVICES
+    std::string device = DesktopSinkDevice();
+    if (!device.empty()) {
+#ifdef PLATFORM_OSX
+        GstElement* chosen = gst_element_factory_make("osxaudiosink", name);
+#else
+        GstElement* chosen = gst_element_factory_make("wasapi2sink", name);
+#endif
+        if (chosen) {
+            gst_util_set_object_arg(G_OBJECT(chosen), "device", device.c_str());
+            return chosen;
+        }
+    }
+#endif
+    const char* factory = GetAlsaDirectSinkName();
+    GstElement* sink = gst_element_factory_make(factory, name);
+    if (sink && strcmp(factory, "alsasink") == 0) {
+        g_object_set(sink, "buffer-time", (gint64)500000, NULL);
+    }
+    return sink;
 }
 
 // Resolve a DRM connector name (e.g., "HDMI-A-1") to its card path, connector ID,
@@ -2568,6 +2626,16 @@ int GStreamerOutput::Start(int msTime) {
             sinkStr = "alsasink buffer-time=500000";
         } else {
             sinkStr = alsaSink;
+#ifdef HAS_DESKTOP_AUDIO_DEVICES
+            std::string device = DesktopSinkDevice();
+            if (!device.empty()) {
+#ifdef PLATFORM_OSX
+                sinkStr = "osxaudiosink device=" + device;
+#else
+                sinkStr = "wasapi2sink device=\"" + device + "\"";
+#endif
+            }
+#endif
         }
     }
 
@@ -2664,11 +2732,7 @@ int GStreamerOutput::Start(int msTime) {
         } else {
             // Prefer alsasink directly — avoids autoaudiosink probe delay.
             // Fall back to autoaudiosink if gstreamer1.0-alsa is missing.
-            const char* alsaSinkName = GetAlsaDirectSinkName();
-            sink = gst_element_factory_make(alsaSinkName, "audiosink");
-            if (sink && strcmp(alsaSinkName, "alsasink") == 0) {
-                g_object_set(sink, "buffer-time", (gint64)500000, NULL);
-            }
+            sink = MakeDirectAudioSink("audiosink");
         }
         GstElement* queue2 = gst_element_factory_make("queue", "q2");
         GstElement* audioconvert2 = gst_element_factory_make("audioconvert", "aconv2");
@@ -2905,11 +2969,7 @@ int GStreamerOutput::Start(int msTime) {
         } else {
             // Prefer alsasink directly — avoids autoaudiosink probe delay.
             // Fall back to autoaudiosink if gstreamer1.0-alsa is missing.
-            const char* alsaSinkName = GetAlsaDirectSinkName();
-            sink = gst_element_factory_make(alsaSinkName, "audiosink");
-            if (sink && strcmp(alsaSinkName, "alsasink") == 0) {
-                g_object_set(sink, "buffer-time", (gint64)500000, NULL);
-            }
+            sink = MakeDirectAudioSink("audiosink");
         }
         GstElement* queue2 = gst_element_factory_make("queue", "q2");
         GstElement* audioconvert2 = gst_element_factory_make("audioconvert", "aconv2");
