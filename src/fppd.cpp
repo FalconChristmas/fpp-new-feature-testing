@@ -2644,6 +2644,33 @@ static void UpdateClockWarning(bool& clockWarningAdded) {
     clockWarningAdded = wanted;
 }
 
+#if defined(PLATFORM_OSX) || defined(PLATFORM_WINDOWS)
+// A desktop computer goes to sleep when nobody uses it: not during a show, nor
+// before one that is scheduled, nor while other players' data or commands may
+// come.  An FPP with nothing to do leaves it alone.
+static void KeepComputerAwake() {
+    static time_t last = 0;
+    time_t now = time(nullptr);
+    if (now == last) {
+        return;
+    }
+    last = now;
+    static bool was = false;
+    bool working = getFPPmode() == REMOTE_MODE || Player::INSTANCE.GetStatus() != FPP_STATUS_IDLE ||
+                   (scheduler->IsEnabled() && scheduler->HasEnabledEntries()) || ChannelTester::INSTANCE.Testing() ||
+                   sequence->hasBridgeData() || IsEffectRunning();
+    if (working != was) {
+        LogInfo(VB_GENERAL, working ? "Keeping this computer awake\n" : "Letting this computer sleep\n");
+        was = working;
+    }
+#ifdef PLATFORM_OSX
+    MacOSKeepAwake(working);
+#else
+    fpp_keep_awake(working);
+#endif
+}
+#endif
+
 void MainLoop(void) {
     RegisterShutdownHandler(ShutdownFPPDCallback);
     RegisterManualCrashReportHandler(ManualCrashReportCallback);
@@ -2947,6 +2974,10 @@ void MainLoop(void) {
             MAIN_LOOP_PHASE("clock warning");
             UpdateClockWarning(clockWarningAdded);
         }
+
+#if defined(PLATFORM_OSX) || defined(PLATFORM_WINDOWS)
+        KeepComputerAwake();
+#endif
 
         if (pushBridgeData) {
             MAIN_LOOP_PHASE("ForceChannelOutputNow");

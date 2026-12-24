@@ -28,6 +28,12 @@
 bool MacOSAppInit();
 bool MacOSAppActive();
 
+// While working, macOS does not put the Mac to sleep for want of a user, nor
+// slow this process down as one nobody is looking at.  With a video window on
+// the screen, the display stays on too.  Call it from the main thread, about
+// once a second; it acts on a change.
+void MacOSKeepAwake(bool working);
+
 // Wait up to timeoutMs for `fd` to become readable while servicing Cocoa
 // events and main-queue work. Returns 1 if fd became readable, 0 on timeout,
 // and -1 without waiting when it does not apply (off the main thread, or Cocoa

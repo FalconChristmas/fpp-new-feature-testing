@@ -18,6 +18,10 @@
 #define _GNU_SOURCE
 #endif
 
+#ifdef PLATFORM_OSX
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#endif
 #include <arpa/inet.h>
 #include <curl/curl.h>
 #include <net/if.h>
@@ -1040,7 +1044,26 @@ void SetThreadName(const std::string& name) {
 
 bool SetThreadRealtimePriority(int priority) {
 #ifdef PLATFORM_WINDOWS
-    return SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) != 0;
+    // Two steps for Linux's 1 to 99: the output thread (10) goes before the
+    // workers it hands its data to (5), as there.
+    return SetThreadPriority(GetCurrentThread(), priority >= 10 ? THREAD_PRIORITY_TIME_CRITICAL : THREAD_PRIORITY_HIGHEST) != 0;
+#elif defined(PLATFORM_OSX)
+    // Every other kind of thread has its timers put off, to save power, and
+    // waits its turn behind busy ones: at 100 fps a frame could be a whole
+    // frame late.  The figures are what the thread needs once it wakes: the
+    // CPU time, and how soon it must have had it.
+    mach_timebase_info_data_t base;
+    mach_timebase_info(&base);
+    auto ticks = [&base](uint32_t ms) { return (uint32_t)(ms * 1000000ull * base.denom / base.numer); };
+    thread_time_constraint_policy_data_t policy;
+    policy.period = 0; // no fixed one
+    policy.computation = ticks(2);
+    policy.constraint = ticks(priority >= 10 ? 4 : 8);
+    policy.preemptible = 1;
+    mach_port_t self = mach_thread_self();
+    kern_return_t rc = thread_policy_set(self, THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&policy, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    mach_port_deallocate(mach_task_self(), self);
+    return rc == KERN_SUCCESS;
 #elif defined(__linux__)
     // Kernel RT throttling (sched_rt_runtime_us, default 95%) still guarantees
     // normal-priority threads a CPU share even if an RT thread runs hot.

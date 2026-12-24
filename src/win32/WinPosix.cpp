@@ -1129,6 +1129,29 @@ void fpp_precise_timers(void) {
     SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st, sizeof(st));
 }
 
+void fpp_keep_awake(int working) {
+    static HANDLE request = INVALID_HANDLE_VALUE;
+    static bool held = false;
+    if ((working != 0) == held) {
+        return;
+    }
+    if (request == INVALID_HANDLE_VALUE) {
+        // The reason is what "powercfg /requests" shows.
+        static wchar_t reason[] = L"FPP is running a show";
+        REASON_CONTEXT c = {};
+        c.Version = POWER_REQUEST_CONTEXT_VERSION;
+        c.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+        c.Reason.SimpleReasonString = reason;
+        request = PowerCreateRequest(&c);
+        if (request == INVALID_HANDLE_VALUE) {
+            return;
+        }
+    }
+    if (working ? PowerSetRequest(request, PowerRequestSystemRequired) : PowerClearRequest(request, PowerRequestSystemRequired)) {
+        held = working != 0;
+    }
+}
+
 int usleep(useconds_t us) {
     timespec ts = { (time_t)(us / 1000000), (long)(us % 1000000) * 1000 };
     return nanosleep(&ts, nullptr);

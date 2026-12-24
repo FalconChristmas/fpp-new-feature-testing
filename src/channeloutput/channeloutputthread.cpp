@@ -579,7 +579,16 @@ void RunChannelOutputThread(void) {
             // left to the interval its lights started up to 50 ms behind
             // their sound.  While a sequence runs this never fires.
             const bool runningAtSleep = sequence->IsSequenceRunning();
-            if (outputThreadCond.wait_for(lock, std::chrono::nanoseconds(dt),
+#ifdef PLATFORM_WINDOWS
+            // A condition variable there counts whole milliseconds and wakes
+            // up to one late, so the last of the wait is a timer's.  A request
+            // that comes during it waits those 2 ms.
+            constexpr long long FINE_WAIT = 2000000;
+            const long long wait = std::max(0LL, dt - FINE_WAIT);
+#else
+            const long long wait = dt;
+#endif
+            if (outputThreadCond.wait_for(lock, std::chrono::nanoseconds(wait),
                                           [&forceSeen, runningAtSleep]() {
                                               return outputForceRequests.load() != forceSeen ||
                                                      (!runningAtSleep && sequence->IsSequenceRunning());
@@ -591,6 +600,14 @@ void RunChannelOutputThread(void) {
                     LogDebug(VB_CHANNELOUT, "Forced output\n");
                 }
             }
+#ifdef PLATFORM_WINDOWS
+            else if ((dt = (nextFrameTime - GetMonotonicTimeMicros()) * 1000) > 0) {
+                lock.unlock();
+                struct timespec rest = { 0, (long)std::min(dt, FINE_WAIT) };
+                nanosleep(&rest, nullptr);
+                lock.lock();
+            }
+#endif
         }
         if (outputThreadLockWaiters.load(relaxed)) {
             // Another thread is waiting in LockOutputThread() (an output

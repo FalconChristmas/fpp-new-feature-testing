@@ -183,3 +183,33 @@ void MacOSHideVideoWindowSoon(int slot) {
         });
     });
 }
+
+// ---- Staying awake --------------------------------------------------------
+
+void MacOSKeepAwake(bool working) {
+    static id<NSObject> activity = nil;
+    static NSActivityOptions held = 0;
+    if (![NSThread isMainThread]) {
+        return;
+    }
+    NSActivityOptions want = 0;
+    if (working) {
+        want = NSActivityUserInitiated | NSActivityLatencyCritical;
+        for (auto& w : s_videoWindows) {
+            if (w.second && [w.second isVisible]) {
+                want |= NSActivityIdleDisplaySleepDisabled;
+            }
+        }
+    }
+    if (want == held) {
+        return;
+    }
+    @autoreleasepool {
+        id<NSObject> before = activity;
+        activity = want ? [[NSProcessInfo processInfo] beginActivityWithOptions:want reason:@"FPP is running a show"] : nil;
+        if (before) {
+            [[NSProcessInfo processInfo] endActivity:before];
+        }
+    }
+    held = want;
+}

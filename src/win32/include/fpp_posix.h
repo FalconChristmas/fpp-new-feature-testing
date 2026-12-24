@@ -463,6 +463,9 @@ void fpp_on_terminate(void (*handler)(void));
 // Windows ends sleeps and timed waits on a 15.6 ms tick unless a program asks
 // for better, which is no use at 40 or 100 frames a second.  1 ms from here on.
 void fpp_precise_timers(void);
+// While working, Windows does not put the computer to sleep for want of a user.
+// Call it from one thread.
+void fpp_keep_awake(int working);
 // execv() of this same program: starts it again with argv and ends this
 // process.  Whoever started this one with fpp_spawn() goes on seeing one child
 // with the pid it knows.  Returns only on failure.
