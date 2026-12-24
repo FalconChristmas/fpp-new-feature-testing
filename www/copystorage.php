@@ -21,6 +21,13 @@ if (!$wrapped) {
 $skipJSsettings = 1;
 require_once("common.php");
 
+// Wrapped, the output is plain text for a page to show, names from the request
+// included: never HTML, should the URL be opened by itself.
+if ($wrapped) {
+    header('Content-Type: text/plain; charset=utf-8');
+    header('X-Content-Type-Options: nosniff');
+}
+
 DisableOutputBuffering();
 if (!$wrapped) {
     ?>
@@ -153,8 +160,8 @@ $command = "sudo stdbuf --output=L " . __DIR__ . "/../scripts/copy_settings_to_s
 $backupTarget = escapeshellcmd($direction) . ' ' . escapeshellcmd($getStr('storageLocation'));
 FppdLogLine('copystorage.php', 'Backup', 'backup START: ' . $backupTarget . ' (detail: logs/' . basename($tee_log_file) . ', live)');
 
-$output_command = "Command: " . htmlspecialchars($command) . "\n";
-echo $output_command;
+$output_command = "Command: " . $command . "\n";
+echo $wrapped ? $output_command : htmlspecialchars($output_command);
 file_put_contents($tee_log_file, $output_command, FILE_APPEND);
 
 $output_header_end = "----------------------------------------------------------------------------------\n";
@@ -168,7 +175,9 @@ file_put_contents($tee_log_file, $output_header_end, FILE_APPEND);
 // pipefail, the pipeline's reported status is the first stage that actually
 // failed, so $backupRc (used below for the fppd.log FINISH line) means what
 // it always claimed to.
-system("/bin/bash -o pipefail -c " . escapeshellarg($command . " 2>&1 | tee -a " . $tee_log_file), $backupRc);
+// Unwrapped, the page is HTML, and the script repeats names from the request.
+$asHtml = $wrapped ? '' : " | sed -u 's/&/\\&amp;/g; s/</\\&lt;/g; s/>/\\&gt;/g'";
+system("/bin/bash -o pipefail -c " . escapeshellarg($command . " 2>&1 | tee -a " . $tee_log_file . $asHtml), $backupRc);
 echo "\n";
 
 sleep(2);
@@ -253,14 +262,8 @@ if ($areaRestore) {
 }
 
 // $direction is the validated enum from above (re-reading raw $_GET here
-// would fatal inside stripos on array input); $flags recoerced the same way.
-$flags = $getStr('flags');
+// would fatal inside stripos on array input).
 $isRestore = stripos($direction, 'FROM') === 0;
-// From the flags the script ran with: a settings-area restore staged instead
-// ("Stage"), and doRestore() sets these markers itself when it restores.
-$hasConfig = in_array('Configuration', (array) $flagWords, true);
-$hasPlugins = stripos($flags, 'Plugins') !== false;
-$hasEeprom = stripos($flags, 'EEPROM') !== false;
 
 // Restoring "Configuration", "Plugins", or "EEPROM" can bring in state from
 // a box that doesn't match what's actually installed/running here --
@@ -272,6 +275,8 @@ $hasEeprom = stripos($flags, 'EEPROM') !== false;
 // reflash already uses: handleBootActions() and checkInstallPackages()
 // (FPPINIT_Config.cpp) already run every boot and no-op unless triggered, so
 // this needs no new C++ -- just the same signal a reflash already produces.
+// The script sets it (MarkRestore), for the items it restored; a settings-area
+// restore staged instead ("Stage"), and doRestore() sets it when it restores.
 // EEPROM restores don't strictly need BootActions/checkInstallPackages
 // (cape hardware config, not packages/services), but setting them anyway
 // costs nothing beyond a no-op boot pass, and it matches backup.php's
@@ -282,22 +287,15 @@ $hasEeprom = stripos($flags, 'EEPROM') !== false;
 //
 // Not gated on $backupRc === 0: a partial/failed copy still needs whatever
 // DID land reconciled, same reasoning as backup.php's $restore_done-only gate.
-// The one exception is rc 90 (RC_REMOTE_MOUNT_FAILED in the script), returned
-// when the remote host couldn't mount its device and nothing was copied.
+// The exceptions are rc 90 (RC_REMOTE_MOUNT_FAILED in the script), returned
+// when the remote host couldn't mount its device, and 91 (RC_REFUSED), when the
+// script refused the run: nothing was copied.
 //
 // /fpp_restored, not the reflash's /fppos_upgraded (see backup.php).  The
 // plugins themselves were installed on another box, so their fpp_install.sh
 // never ran here and any native ones were built there: ask for a reinstall,
 // as a reflash does.
-$nothingCopied = ($backupRc == 90);
-if ($isRestore && !$nothingCopied && ($hasConfig || $hasPlugins || $hasEeprom)) {
-    WriteSettingToFile('rebootFlag', '1');
-    WriteSettingToFile('BootActions', 'settings');
-    exec('sudo touch /fpp_restored');
-}
-if ($isRestore && !$nothingCopied && $hasPlugins) {
-    WriteSettingToFile('pluginReinstallNeededAfterOS', '1');
-}
+$nothingCopied = in_array($backupRc, array(90, 91));
 
 // fppd keeps the schedule it loaded: without this it ran the old one until the
 // reboot a Configuration restore asks for.  Command presets reload themselves

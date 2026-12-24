@@ -97,7 +97,13 @@ require_once('common.php');
 
     function unmountUSBDevice(usbDevice, mountLocation) {
         $.post("api/backups/devices/unmount/" + usbDevice + "/" + mountLocation).done(function (data) {
-            $('#unmount_' + usbDevice).remove();
+            if (data && data.Status == 'OK') {
+                $('#unmount_' + usbDevice).remove();
+            } else {
+                DialogError('Unmount Failed', EscapeHtml((data && data.Message) || 'The drive is still mounted.'));
+            }
+        }).fail(function () {
+            DialogError('Unmount Failed', 'The unmount request failed, so the drive may still be mounted.');
         });
     }
 </script>
@@ -411,7 +417,17 @@ if (!empty($systems_UsbDevices)) {
             //find where mounted
             $usbDevArg = escapeshellarg("/dev/" . $usbName);
             $usbMountLocation = shell_exec('findmnt -nr -o target -S ' . $usbDevArg);
-            $usbMountLocation_folder = trim(str_replace("/mnt/", "", $usbMountLocation));
+            // Only a drive under /mnt/ is one the unmount API takes: no button for
+            // others, such as the boot and media drives.
+            $usbMountLocation_folder = preg_match('#^/mnt/([A-Za-z0-9._-]+)$#m', (string) $usbMountLocation, $m) ? $m[1] : '';
+            $usbInFileCopy = false;
+            // Where a USB File Copy mounts its drive, and one that was killed
+            // can leave it: that is in use while a File Copy holds its lock.
+            if ($usbMountLocation_folder === '' && preg_match('#^/tmp/smnt$#m', (string) $usbMountLocation)) {
+                exec($SUDO . ' flock -n -E 75 /run/fpp-filecopy-usb.lock true', $lockOutput, $lockRc);
+                $usbInFileCopy = ($lockRc == 75);
+                $usbMountLocation_folder = $usbInFileCopy ? '' : 'filecopy:usb';
+            }
             // Device strings (vendor, model, label, the names of open files) come
             // from whatever is plugged in, so everything below is escaped.
             $onClick_unmount = htmlspecialchars("unmountUSBDevice(" . json_encode($usbName, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . "," .
@@ -429,8 +445,14 @@ if (!empty($systems_UsbDevices)) {
                     <div id="mounted-usb-location_<?php echo $usbNameHtml; ?>" class="col-md-2">Mounted
                         at: <?php echo htmlspecialchars($usbMountLocation, ENT_QUOTES, 'UTF-8'); ?></div>
                     <div id="mounted-usb-action_<?php echo $usbNameHtml; ?>" class="col-md-2">
+                        <?php if ($usbMountLocation_folder !== '') { ?>
                         <input style='width:13em;' type='button' class='buttons btn-danger' value='Force Unmount'
                             onClick='<?php echo $onClick_unmount; ?>'>
+                        <?php } else if ($usbInFileCopy) { ?>
+                        In use by a File Copy
+                        <?php } else { ?>
+                        Can't be unmounted here
+                        <?php } ?>
                     </div>
                 </div>
                 <?php if (!empty($openFiles)) {

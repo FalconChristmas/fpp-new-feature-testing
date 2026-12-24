@@ -5325,9 +5325,7 @@ function SetUniverseCount (input) {
 		var size = Number(
 			document.getElementById('txtSize[' + selectIndex + ']').value
 		);
-		var ucount = Number(
-			document.getElementById('numUniverseCount[' + selectIndex + ']').value
-		);
+		var ucount = universeRowCount(selectIndex);
 		var startAddress = Number(
 			document.getElementById('txtStartAddress[' + selectIndex + ']').value
 		);
@@ -5358,7 +5356,14 @@ function SetUniverseCount (input) {
 		UniverseCount = origUniverseCount;
 		SetUniverseInputNames();
 		while (UniverseCount < count) {
-			if (universe != 0) {
+			// cloneNode() copies what was typed or ticked, but not what was picked
+			// in a select: without this a new row had the type and pacing rate the
+			// last row was drawn with, not the ones it shows.
+			for (var j = 0; j < UNIVERSE_ROW_FIELDS.length; j++) {
+				copyUniverseRowField(UNIVERSE_ROW_FIELDS[j], selectIndex, UniverseCount);
+			}
+			// ArtNet and KiNet count from 0; for DDP and Twinkly 0 is no number
+			if (universe != 0 || !isFlatUniverseType(universeType)) {
 				universe += ucount;
 				document.getElementById('txtUniverse[' + UniverseCount + ']').value =
 					universe;
@@ -5391,6 +5396,17 @@ function SetUniverseCount (input) {
 // on the list cannot drift apart.
 function isFlatUniverseType (type) {
 	return type == 4 || type == 5 || type == 8;
+}
+
+// How many universes row idx covers. The count box of a flat type is hidden,
+// but may still hold a count from when the row had another type.
+function universeRowCount (idx) {
+	if (
+		isFlatUniverseType(document.getElementById('universeType[' + idx + ']').value)
+	) {
+		return 1;
+	}
+	return Number(document.getElementById('numUniverseCount[' + idx + ']').value);
 }
 
 function IPOutputTypeChanged (item, input) {
@@ -5455,14 +5471,9 @@ function IPOutputTypeChanged (item, input) {
 				monitor.prop('hidden', false);
 			}
 			UpdateSourceInterfaceVisibility();
-
-			var universe = $(item).parent().parent().find('input.txtUniverse');
-			if (type == 2 || type == 3 || type == 9) {
-				universe.prop('min', 0);
-			} else {
-				universe.prop('min', 1);
-			}
 		}
+		// ArtNet and KiNet count from 0
+		univ.prop('min', type <= 1 ? 1 : 0);
 	}
 	var priority = $(item).parent().parent().find('input.txtPriority');
 	priority.prop('hidden', type > 1);
@@ -5480,11 +5491,27 @@ function IPOutputTypeChanged (item, input) {
 	// socket carrying the aggregate of all their controllers and aren't paced.
 	var pacing = $(item).parent().parent().find('select.pacingRate');
 	pacing.prop('disabled', type == 0 || type == 2);
+
+	// A row is drawn with the fields its saved type has no use for disabled:
+	// follow the new type, or a field shown again above can't be filled in.
+	var row = $(item).closest('tr');
+	row
+		.find('input.txtIP, input.txtMonitor, input.pingButton, input.openButton')
+		.prop('disabled', type == 0 || type == 2);
+	row
+		.find('input.txtUniverse, input.numUniverseCount')
+		.prop('disabled', isFlatUniverseType(type));
+	row.find('input.txtPriority, input.txtSyncUniverse').prop('disabled', type > 1);
+
+	// The type decides whether the universe count applies, and caps the size
+	updateUniverseEndChannel(row);
 }
 
 function updateUniverseEndChannel (row) {
 	var startChannel = parseInt($(row).find('input.txtStartAddress').val());
-	var count = parseInt($(row).find('input.numUniverseCount').val());
+	var count = isFlatUniverseType($(row).find('select.universeType').val())
+		? 1
+		: parseInt($(row).find('input.numUniverseCount').val());
 	var size = parseInt($(row).find('input.txtSize').val());
 	var end = startChannel + count * size - 1;
 
@@ -5538,11 +5565,15 @@ function populateUniverseData (data, reload, input) {
 		if (!ucount) {
 			ucount = 1;
 		}
+		// an emptied box used to be saved as null
+		if (uid == null) {
+			uid = universe.type <= 1 ? 1 : 0;
+		}
 		var startAddress = universe.startChannel;
 		var size = universe.channelCount;
 		var type = universe.type;
 		var unicastAddress = universe.address;
-		var priority = universe.priority;
+		var priority = universe.priority || 0;
 		var syncUniverse = universe.syncUniverse ? universe.syncUniverse : 0;
 		unicastAddress = unicastAddress.trim();
 		var endChannel = universe.startChannel + ucount * size - 1;
@@ -5582,10 +5613,8 @@ function populateUniverseData (data, reload, input) {
 		if (type == 0 || type == 2) {
 			monitorDisabled = ' disabled';
 		}
-		var minNum = 1;
-		if (type == 2 || (type == 3) | (type == 9)) {
-			minNum = 0;
-		}
+		// ArtNet and KiNet count from 0
+		var minNum = type <= 1 || isFlatUniverseType(type) ? 1 : 0;
 		if (type == 0 || type == 2) {
 			ipDisabled = ' disabled';
 			unicastAddress = '';
@@ -5605,11 +5634,13 @@ function populateUniverseData (data, reload, input) {
 			"<td><input class='txtDesc' type='text' size='24' maxlength='64' value='" +
 			desc +
 			"'/></td>";
-		bodyHTML += "<td><select class='form-select universeType'";
+		bodyHTML +=
+			"<td><select class='form-select universeType' onChange='IPOutputTypeChanged(this, " +
+			input +
+			");'>";
 
 		if (input) {
 			bodyHTML +=
-				'>' +
 				"<option value='0' " +
 				typeMulticastE131 +
 				'>E1.31 - Multicast</option>' +
@@ -5621,9 +5652,6 @@ function populateUniverseData (data, reload, input) {
 				'>ArtNet</option>';
 		} else {
 			bodyHTML +=
-				" onChange='IPOutputTypeChanged(this, " +
-				input +
-				");'>" +
 				"<option value='0' " +
 				typeMulticastE131 +
 				'>E1.31 - Multicast</option>' +
@@ -5682,7 +5710,7 @@ function populateUniverseData (data, reload, input) {
 			'/></td>';
 
 		bodyHTML +=
-			"<td><input class='numUniverseCount singleDigitInput' type='number' min='1' max='999' value='" +
+			"<td><input class='numUniverseCount singleDigitInput' type='number' min='1' max='64000' value='" +
 			ucount.toString() +
 			"'" +
 			universeCountDisable +
@@ -5885,6 +5913,15 @@ function InitializeUniverses () {
 	UniverseCount = 0;
 }
 
+// After a row's fields are copied from another row: show, enable and limit them
+// as the copied type needs.
+function UpdateUniverseRowForType (idx) {
+	var sel = document.getElementById('universeType[' + idx + ']');
+	if (sel) {
+		IPOutputTypeChanged(sel, false);
+	}
+}
+
 // Copy one field from row srcIdx to row destIdx. Handles checkboxes vs other
 // inputs/selects and silently skips non-input fields (like 'rowGrip').
 function copyUniverseRowField (fieldName, srcIdx, destIdx) {
@@ -5905,12 +5942,7 @@ function DeleteUniverse (input) {
 			for (var j = 0; j < UNIVERSE_ROW_FIELDS.length; j++) {
 				copyUniverseRowField(UNIVERSE_ROW_FIELDS[j], i, selectedIndex);
 			}
-			var universeType = document.getElementById(
-				'universeType[' + selectedIndex + ']'
-			).value;
-			document.getElementById('txtIP[' + selectedIndex + ']').disabled = !(
-				universeType == '1' || universeType == '3'
-			);
+			UpdateUniverseRowForType(selectedIndex);
 			updateUniverseEndChannel(
 				document.getElementById('tblUniversesBody').rows[selectedIndex]
 			);
@@ -5943,15 +5975,10 @@ function CloneUniverses (cloneNumber) {
 		return;
 	}
 
-	var universeType = document.getElementById(
-		'universeType[' + selectIndex + ']'
-	).value;
 	var size = Number(
 		document.getElementById('txtSize[' + selectIndex + ']').value
 	);
-	var uCount = Number(
-		document.getElementById('numUniverseCount[' + selectIndex + ']').value
-	);
+	var uCount = universeRowCount(selectIndex);
 	var universe =
 		Number(document.getElementById('txtUniverse[' + selectIndex + ']').value) +
 		uCount;
@@ -5973,9 +6000,7 @@ function CloneUniverses (cloneNumber) {
 		document.getElementById('txtStartAddress[' + i + ']').value =
 			startAddress.toString();
 
-		document.getElementById('txtIP[' + i + ']').disabled = !(
-			universeType == '1' || universeType == '3'
-		);
+		UpdateUniverseRowForType(i);
 		updateUniverseEndChannel(
 			document.getElementById('tblUniversesBody').rows[i]
 		);
@@ -6175,9 +6200,8 @@ function postUniverseJSON (input) {
 					document.getElementById('numUniverseCount[' + i + ']').value
 			  );
 		universe.address = document.getElementById('txtIP[' + i + ']').value;
-		universe.priority = parseInt(
-			document.getElementById('txtPriority[' + i + ']').value
-		);
+		universe.priority =
+			parseInt(document.getElementById('txtPriority[' + i + ']').value) || 0;
 		if (!input) {
 			var syncEl = document.getElementById('txtSyncUniverse[' + i + ']');
 			universe.syncUniverse = syncEl ? parseInt(syncEl.value) || 0 : 0;
@@ -6291,11 +6315,23 @@ function validateUniverseData () {
 				returnValue = false;
 			}
 		}
+		// universe count: fppd listens for nothing with none, and sends no more than 64000
+		var txtCount = document.getElementById('numUniverseCount[' + i + ']');
+		if (
+			!isFlatUniverseType(universeType) &&
+			txtCount &&
+			!validateNumber(txtCount, 1, 64000)
+		) {
+			returnValue = false;
+		}
 		// universe
-		if (universeType >= 0 && universeType <= 3) {
+		if (
+			(universeType >= 0 && universeType <= 3) ||
+			universeType == 9
+		) {
 			txtUniverse = document.getElementById('txtUniverse[' + i + ']');
 			var minNum = 1;
-			if (universeType >= 2 && universeType <= 3) minNum = 0;
+			if (universeType >= 2) minNum = 0;
 
 			if (!validateNumber(txtUniverse, minNum, 63999)) {
 				returnValue = false;
@@ -6326,9 +6362,9 @@ function validateUniverseData () {
 			returnValue = false;
 		}
 
-		// priority
+		// priority (the box is hidden for the types without one)
 		txtPriority = document.getElementById('txtPriority[' + i + ']');
-		if (!validateNumber(txtPriority, 0, 9999)) {
+		if (universeType <= 1 && !validateNumber(txtPriority, 0, 9999)) {
 			returnValue = false;
 		}
 
@@ -6337,7 +6373,12 @@ function validateUniverseData () {
 			var txtSyncUniverse = document.getElementById(
 				'txtSyncUniverse[' + i + ']'
 			);
-			if (txtSyncUniverse && !validateNumber(txtSyncUniverse, 0, 63999)) {
+			// left empty, it is saved as 0
+			if (
+				txtSyncUniverse &&
+				txtSyncUniverse.value !== '' &&
+				!validateNumber(txtSyncUniverse, 0, 63999)
+			) {
 				returnValue = false;
 			}
 		}
@@ -6375,21 +6416,22 @@ function validateIPaddress (id, allowHostnames = false) {
 }
 
 function validateNumber (textbox, minimum, maximum) {
-	result = true;
-	value = Number(textbox.value);
-	if (isNaN(value)) {
-		textbox.style.border = 'red solid 1px';
-		textbox.value = '';
-		result = false;
-	}
-	if (value >= minimum && value <= maximum) {
+	var typed = textbox.value;
+	var value = Number(typed);
+	// Number('') is 0
+	if (typed.trim() !== '' && value >= minimum && value <= maximum) {
 		return true;
-	} else {
-		textbox.style.border = 'red solid 1px';
-		textbox.value = '';
-		result = false;
-		alert(textbox.value + ' is not between ' + minimum + ' and ' + maximum);
 	}
+	textbox.style.border = 'red solid 1px';
+	textbox.value = '';
+	alert(
+		(typed === '' ? 'An empty box' : typed) +
+			' is not between ' +
+			minimum +
+			' and ' +
+			maximum
+	);
+	return false;
 }
 
 function StartNextScheduledItemNow () {
@@ -6755,16 +6797,18 @@ function GetFPPStatus () {
 		$('#btnDaemonControl').show();
 
 		if (response.status_name == 'stopped') {
-			if (!('warnings' in response)) {
-				response.warnings = [];
-			}
-			if (!('warningInfo' in response)) {
-				response.warningInfo = [];
-			}
+			// The warnings below are the page's own: add them to a copy, or they
+			// are there twice when this runs again on the same status.
+			response = Object.assign({}, response, {
+				warnings: (response.warnings || []).slice(),
+				warningInfo: (response.warningInfo || []).slice()
+			});
 			// Check if boot delay is active
 			if (response.bootDelayActive == 1) {
 				var message =
 					'Boot Delay in Progress - FPPD will start when delay completes';
+				// Auto only waits for the network and the time, which can't be skipped
+				var canSkip = response.bootDelayDuration !== 'auto';
 
 				// Calculate remaining time if we have timing info
 				if (response.bootDelayStart && response.bootDelayDuration) {
@@ -6773,15 +6817,7 @@ function GetFPPStatus () {
 
 					if (response.bootDelayDuration === 'auto') {
 						message =
-							'Boot Delay in Progress - Waiting for valid system time (max 5 minutes)';
-						var maxDuration = 300; // 5 minutes
-						var remaining = Math.max(0, maxDuration - elapsed);
-						if (remaining > 0) {
-							var mins = Math.floor(remaining / 60);
-							var secs = remaining % 60;
-							message +=
-								' - ' + (mins > 0 ? mins + 'm ' : '') + secs + 's remaining';
-						}
+							'Boot Delay in Progress - Waiting for the network and the system time';
 					} else {
 						var duration = parseInt(response.bootDelayDuration);
 						var remaining = Math.max(0, duration - elapsed);
@@ -6797,15 +6833,13 @@ function GetFPPStatus () {
 					}
 				}
 
-				// Add Boot Now button to the message
-				message +=
-					' <button class="btn btn-success btn-xs ml-2" onclick="SkipBootDelay()"><i class="fas fa-play"></i> Boot Now</button>';
-
 				response.warnings.push(message);
-				// Use id 0 to avoid the click-through handler which mangles HTML in the message
+				// updateWarnings() escapes the message, so the Boot Now button is
+				// asked for with a flag, not put in the text.
 				response.warningInfo.push({
 					message: message,
-					id: 0
+					id: 0,
+					bootNow: canSkip
 				});
 		} else {
 			// Post-update restart grace: fppd is expected down briefly while
@@ -7006,6 +7040,10 @@ function updateWarnings (jsonStatus) {
 					'"><i class="fas fa-wrench"></i> ' +
 					EscapeHtml(warningData['fixText']) +
 					'</a>';
+			}
+			if (currentWarnings[i]['bootNow'] === true) {
+				fixButton +=
+					' <button type="button" class="btn btn-sm btn-success" onclick="SkipBootDelay()"><i class="fas fa-play"></i> Boot Now</button>';
 			}
 			if (warningID == 0) {
 				//handle old style warnings with no id with legacy behavior
@@ -8280,6 +8318,13 @@ function CheckRestartRebootFlags () {
 function SkipBootDelay () {
 	$.post('api/system/fppd/skipBootDelay')
 		.done(function (data) {
+			// A 200 also says that there was no delay left to skip
+			if (!data || data.status != 'OK') {
+				$.jGrowl((data && data.message) || 'The boot delay was not skipped', {
+					themeState: 'detract'
+				});
+				return;
+			}
 			$.jGrowl('Boot delay skip requested - FPPD will start shortly', {
 				themeState: 'success'
 			});
@@ -8384,7 +8429,7 @@ function ControlFPPD () {
 			IsFPPDrunning();
 		})
 		.fail(function () {
-			DialogError('ERROR', 'Error Settng fppMode to ' + modeText);
+			DialogError('ERROR', btnVal + ' failed');
 		});
 }
 

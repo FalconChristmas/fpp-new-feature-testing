@@ -919,7 +919,9 @@ function network_get_dns()
 /**
  * Set DNS configuration
  *
- * Updates the DNS configuration.
+ * Saves the DNS configuration. It takes effect after
+ * `POST /api/network/interface/{interface}/apply` (any interface name
+ * works) or a reboot.
  *
  * @route POST /api/network/dns
  * @body {"DNS1": "192.168.50.1", "DNS2": "192.168.1.1"}
@@ -933,6 +935,8 @@ function network_get_dns()
  *   }
  * }
  * ```
+ * @response 400 An address is not a dotted-quad IPv4 address
+ * @response 500 The DNS configuration file could not be written
  */
 function network_save_dns()
 {
@@ -948,22 +952,14 @@ function network_save_dns()
     $dns2 = isset($data['DNS2']) ? $data['DNS2'] : '';
     if (($dns1 !== '' && !network_is_valid_ipv4($dns1)) ||
         ($dns2 !== '' && !network_is_valid_ipv4($dns2))) {
-        return json(array("status" => "ERROR: invalid DNS address"));
+        http_response_code(400);
+        return json(array("status" => "ERROR: invalid DNS address", "message" => "Invalid DNS address"));
     }
 
-    $f = fopen($cfgFile, "w");
-    if ($f == false) {
-        return;
+    if (!network_write_file_atomically($cfgFile, sprintf("DNS1=\"%s\"\nDNS2=\"%s\"\n", $dns1, $dns2))) {
+        http_response_code(500);
+        return json(array("status" => "ERROR", "message" => "Unable to write the DNS configuration file"));
     }
-
-    fprintf(
-        $f,
-        "DNS1=\"%s\"\n" .
-        "DNS2=\"%s\"\n",
-        $dns1,
-        $dns2
-    );
-    fclose($f);
 
     //Trigger a JSON Configuration Backup
     GenerateBackupViaAPI('DNS Configuration was modified.');
@@ -1010,6 +1006,9 @@ function network_get_gateway()
  * Set default gateway
  *
  * Saves the default gateway IP address to the `gateway` configuration file.
+ * It is used by interfaces with a static address, and takes effect after
+ * `POST /api/network/interface/{interface}/apply` (any interface name
+ * works) or a reboot.
  *
  * @route POST /api/network/gateway
  * @body {"GATEWAY": "192.168.1.1"}
@@ -1017,6 +1016,8 @@ function network_get_gateway()
  * ```json
  * {"status": "OK", "GATEWAY": "192.168.1.1"}
  * ```
+ * @response 400 The address is not a dotted-quad IPv4 address
+ * @response 500 The gateway configuration file could not be written
  */
 function network_save_gateway()
 {
@@ -1029,20 +1030,14 @@ function network_save_gateway()
     // Empty clears the gateway; anything else must be a dotted quad.
     $gateway = isset($data['GATEWAY']) ? $data['GATEWAY'] : '';
     if ($gateway !== '' && !network_is_valid_ipv4($gateway)) {
+        http_response_code(400);
         return json(array("status" => "ERROR", "message" => "Invalid gateway address"));
     }
 
-    $f = fopen($cfgFile, "w");
-    if ($f == false) {
-        return json(array("status" => "ERROR", "message" => "Unable to create gateway configuration file"));
+    if (!network_write_file_atomically($cfgFile, sprintf("GATEWAY=\"%s\"\n", $gateway))) {
+        http_response_code(500);
+        return json(array("status" => "ERROR", "message" => "Unable to write the gateway configuration file"));
     }
-
-    fprintf(
-        $f,
-        "GATEWAY=\"%s\"\n",
-        $gateway
-    );
-    fclose($f);
 
     //Trigger a JSON Configuration Backup
     GenerateBackupViaAPI('Global Gateway Configuration was modified.');
@@ -1400,15 +1395,17 @@ function network_write_file_atomically($path, $content)
  * Set network interface configuration
  *
  * Updates the saved configuration for the specified `{interface}` but does
- * not restart the network.
+ * not restart the network. It takes effect after
+ * `POST /api/network/interface/{interface}/apply` or a reboot.
  *
  * ROUTEMETRIC, IPFORWARDING, PSK and BACKUPPSK left out of the body keep
  * their saved values, as do DHCPSERVER, DHCPOFFSET and DHCPPOOLSIZE for a
  * static interface. The static leases are rewritten only when DHCPSERVER is
- * sent.
+ * sent. The default gateway is not set per interface: use
+ * `POST /api/network/gateway`.
  *
  * @route POST /api/network/interface/{interface}
- * @body {"INTERFACE": "eth0", "PROTO": "static", "ADDRESS": "192.168.1.149", "NETMASK": "255.255.255.0", "GATEWAY": "192.168.1.1"}
+ * @body {"INTERFACE": "eth0", "PROTO": "static", "ADDRESS": "192.168.1.149", "NETMASK": "255.255.255.0"}
  * @response 200 Interface configuration saved
  * ```json
  * {"status": "OK"}
@@ -1610,16 +1607,24 @@ function network_set_interface()
 }
 
 /**
- * Set networking configuration
+ * Apply networking configuration
  *
- * Applies the networking settings for the specified `{interface}` at the OS
- * level and restarts the interface.
+ * Applies all saved network settings at the OS level: every configured
+ * interface, DNS, the default gateway and tethering. `{interface}` must be a
+ * valid name but does not limit what is applied. If anything changed, any
+ * interface or the hotspot may briefly lose its connection, including the one
+ * carrying this request.
+ *
+ * The request waits for the network to come up, so allow 30 seconds or more
+ * before timing out. `OK` means the apply was run, not that it succeeded or
+ * that every interface connected.
  *
  * @route POST /api/network/interface/{interface}/apply
- * @response 200 Networking configuration applied
+ * @response 200 Apply was run
  * ```json
  * {"status": "OK", "output": []}
  * ```
+ * @response 400 Invalid interface name
  */
 function network_apply_interface()
 {

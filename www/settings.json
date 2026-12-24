@@ -1290,7 +1290,7 @@
 			"name": "bootDelay",
 			"description": "FPPD Boot Delay",
 			"gatherStats": true,
-			"tip": "The time that FPP waits after system boot up to start fppd.  For environments that are powered down regularly, fppd may start up quicker than the network environment fully starts up which may cause E1.31 multicast to not work properly.  Setting a Boot Delay will cause the system to wait the specified amount of time during startup which can give the network switches and routers time to fully start up.  If Auto is selected, the system will wait until a valid time has been retrieved via NTP or a RTC (real-time clock) OR a maximum of 5 minutes.",
+			"tip": "The time that FPP waits after system boot up to start fppd.  For environments that are powered down regularly, fppd may start up quicker than the network environment fully starts up which may cause E1.31 multicast to not work properly.  Setting a Boot Delay will cause the system to wait the specified amount of time during startup which can give the network switches and routers time to fully start up.  If Auto is selected, there is no fixed delay: the system only waits for the network to come up and, without an RTC (real-time clock), briefly for the time from an NTP server.",
 			"default": "0",
 			"type": "select",
 			"options": {
@@ -3156,7 +3156,7 @@
 			"name": "Service_rsync",
 			"description": "Enable rsync",
 			"gatherStats": true,
-			"tip": "The rsync daemon is used to receive synced files from other FPP systems.  You must enable rsync on the <b>destination</b> FPP system if you are using the MultiSync page to copy sequences, media, OS, and other files between FPP instances.",
+			"tip": "The rsync daemon lets other FPP systems copy files to and from this one.  Enable rsync on the <b>other</b> FPP system: the one you copy to with the MultiSync page or File Copy, or the one you restore from with File Copy.",
 			"type": "checkbox",
 			"default": "0",
 			"platforms": [

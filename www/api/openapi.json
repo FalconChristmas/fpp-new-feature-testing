@@ -527,7 +527,7 @@
           "backups"
         ],
         "summary": "Unmount device",
-        "description": "Unmounts the drive at `/mnt/{MountLocation}` (defaults to `/mnt/api_mount`).",
+        "description": "Unmounts the drive at `/mnt/{MountLocation}` (defaults to `/mnt/api_mount`). The mount location `filecopy:usb` is the drive that a USB File Copy left mounted when it was killed; that is refused while a File Copy is using it.",
         "responses": {
           "200": {
             "description": "Device unmounted successfully",
@@ -4505,7 +4505,7 @@
           "network"
         ],
         "summary": "Set DNS configuration",
-        "description": "Updates the DNS configuration.",
+        "description": "Saves the DNS configuration. It takes effect after `POST /api/network/interface/{interface}/apply` (any interface name works) or a reboot.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -4536,6 +4536,12 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "An address is not a dotted-quad IPv4 address"
+          },
+          "500": {
+            "description": "The DNS configuration file could not be written"
           }
         }
       }
@@ -4568,7 +4574,7 @@
           "network"
         ],
         "summary": "Set default gateway",
-        "description": "Saves the default gateway IP address to the `gateway` configuration file.",
+        "description": "Saves the default gateway IP address to the `gateway` configuration file. It is used by interfaces with a static address, and takes effect after `POST /api/network/interface/{interface}/apply` (any interface name works) or a reboot.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -4595,6 +4601,12 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "The address is not a dotted-quad IPv4 address"
+          },
+          "500": {
+            "description": "The gateway configuration file could not be written"
           }
         }
       }
@@ -4789,7 +4801,7 @@
           "network"
         ],
         "summary": "Set network interface configuration",
-        "description": "Updates the saved configuration for the specified `{interface}` but does not restart the network. ROUTEMETRIC, IPFORWARDING, PSK and BACKUPPSK left out of the body keep their saved values, as do DHCPSERVER, DHCPOFFSET and DHCPPOOLSIZE for a static interface. The static leases are rewritten only when DHCPSERVER is sent.",
+        "description": "Updates the saved configuration for the specified `{interface}` but does not restart the network. It takes effect after `POST /api/network/interface/{interface}/apply` or a reboot. ROUTEMETRIC, IPFORWARDING, PSK and BACKUPPSK left out of the body keep their saved values, as do DHCPSERVER, DHCPOFFSET and DHCPPOOLSIZE for a static interface. The static leases are rewritten only when DHCPSERVER is sent. The default gateway is not set per interface: use `POST /api/network/gateway`.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -4800,8 +4812,7 @@
                 "INTERFACE": "eth0",
                 "PROTO": "static",
                 "ADDRESS": "192.168.1.149",
-                "NETMASK": "255.255.255.0",
-                "GATEWAY": "192.168.1.1"
+                "NETMASK": "255.255.255.0"
               }
             }
           }
@@ -4838,11 +4849,11 @@
         "tags": [
           "network"
         ],
-        "summary": "Set networking configuration",
-        "description": "Applies the networking settings for the specified `{interface}` at the OS level and restarts the interface.",
+        "summary": "Apply networking configuration",
+        "description": "Applies all saved network settings at the OS level: every configured interface, DNS, the default gateway and tethering. `{interface}` must be a valid name but does not limit what is applied. If anything changed, any interface or the hotspot may briefly lose its connection, including the one carrying this request. The request waits for the network to come up, so allow 30 seconds or more before timing out. `OK` means the apply was run, not that it succeeded or that every interface connected.",
         "responses": {
           "200": {
-            "description": "Networking configuration applied",
+            "description": "Apply was run",
             "content": {
               "application/json": {
                 "schema": {
@@ -4854,6 +4865,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid interface name"
           }
         }
       }
@@ -9846,7 +9860,7 @@
           "system"
         ],
         "summary": "Skip boot delay",
-        "description": "Skips the current boot delay by creating a skip flag file, allowing FPP startup to proceed immediately.",
+        "description": "Skips the current boot delay by creating a skip flag file, allowing FPP startup to proceed immediately. With no delay to skip, or on Auto, which can't be skipped, `status` is `error` and `message` says why.",
         "responses": {
           "200": {
             "description": "Boot delay skip requested",
@@ -10080,7 +10094,10 @@
         "deprecated": true,
         "responses": {
           "200": {
-            "description": "Reboot initiated",
+            "description": "Reboot initiated"
+          },
+          "400": {
+            "description": "Not on macOS, where FPP is an app and doesn't own the computer",
             "content": {
               "application/json": {
                 "schema": {
@@ -10116,7 +10133,10 @@
         "description": "Reboots the operating system.",
         "responses": {
           "200": {
-            "description": "Reboot initiated",
+            "description": "Reboot initiated"
+          },
+          "400": {
+            "description": "Not on macOS, where FPP is an app and doesn't own the computer",
             "content": {
               "application/json": {
                 "schema": {
@@ -10193,7 +10213,10 @@
         "deprecated": true,
         "responses": {
           "200": {
-            "description": "Shutdown initiated",
+            "description": "Shutdown initiated"
+          },
+          "400": {
+            "description": "Not on macOS, where FPP is an app and doesn't own the computer",
             "content": {
               "application/json": {
                 "schema": {
@@ -10229,7 +10252,10 @@
         "description": "Executes a clean shutdown of the operating system.",
         "responses": {
           "200": {
-            "description": "Shutdown initiated",
+            "description": "Shutdown initiated"
+          },
+          "400": {
+            "description": "Not on macOS, where FPP is an app and doesn't own the computer",
             "content": {
               "application/json": {
                 "schema": {
