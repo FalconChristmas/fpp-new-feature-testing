@@ -203,14 +203,31 @@ def run_checks(folder, media):
     after = wait_for(lambda: (lambda p: p if p and p != before else None)(fppd_pid(folder)), 60)
     check('fppd comes back after a crash', after and wait_for(fppd_answers, 60))
     crashes = os.path.join(media, 'crashes')
-    reports = [os.path.join(crashes, n) for n in os.listdir(crashes) if n.endswith('.zip')] if os.path.isdir(crashes) else []
+
+    def finished_reports():
+        """fppd can be back before the report of its crash is complete."""
+        names = os.listdir(crashes) if os.path.isdir(crashes) else []
+        return [p for p in (os.path.join(crashes, n) for n in names if n.endswith('.zip')) if zipfile.is_zipfile(p)]
+    reports = wait_for(finished_reports, 60) or []
     if check('the crash leaves a report', len(reports) == 1, f'{len(reports)} reports'):
         with zipfile.ZipFile(reports[0]) as z:
             names = z.namelist()
             stacks = z.read('fppd_crash.log').decode('utf-8', 'replace') if 'fppd_crash.log' in names else ''
+        # Not only the stacks, which are all there is when the script that
+        # makes the report fails.
+        check('it is a full report', 'settings' in names and 'fpp-info.json' in names, f'{len(names)} files')
         # The main thread, by name: needs every thread's stack, and the
         # symbols (fppd.pdb on Windows).
         check('its stacks have names', 'MainLoop' in stacks, f'{stacks.count(chr(10) + "Thread ") + stacks.startswith("Thread ")} threads')
+
+    # Scripts have their own PHP, which has to be the app's as well.
+    logs = os.path.join(media, 'logs')
+    bad = set()
+    for name in os.listdir(logs):
+        if name.startswith(('php', 'crash_report')):
+            with open(os.path.join(logs, name), encoding='utf-8', errors='replace') as f:
+                bad.update(line.strip()[:160] for line in f if 'PHP Startup' in line or 'PHP Fatal' in line)
+    check('PHP has nothing to complain about', not bad, sorted(bad)[0] if bad else '')
 
 
 main()

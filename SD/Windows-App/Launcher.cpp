@@ -261,9 +261,11 @@ static void quote(std::wstring& cmd, const std::wstring& arg) {
 
 static void setUpEnvironment() {
     // The app's libraries and tools first, before another program's of the
-    // same name.
+    // same name.  Its PHP too: scripts run "php", and any other one can't load
+    // the extensions that php.ini names.  After GStreamer, which has DLLs of
+    // the same names as PHP's.
     std::wstring gst = appDir + L"\\gstreamer";
-    SetEnvironmentVariableW(L"PATH", (appDir + L"\\bin;" + gst + L"\\bin;" + environment(L"PATH")).c_str());
+    SetEnvironmentVariableW(L"PATH", (appDir + L"\\bin;" + gst + L"\\bin;" + appDir + L"\\php;" + environment(L"PATH")).c_str());
     SetEnvironmentVariableW(L"GST_PLUGIN_SYSTEM_PATH_1_0", (gst + L"\\lib\\gstreamer-1.0").c_str());
     SetEnvironmentVariableW(L"GST_PLUGIN_SCANNER_1_0", (gst + L"\\libexec\\gstreamer-1.0\\gst-plugin-scanner.exe").c_str());
     // The app's folder is not writable

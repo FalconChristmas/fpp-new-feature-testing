@@ -552,7 +552,8 @@ bool setUpDesktop(const DesktopOptions& options, DesktopSetup& setup, std::strin
 #ifdef PLATFORM_WINDOWS
     // For scripts/common: a script that sets a PATH for a POSIX system has
     // lost where everything is.
-    // PHP for scripts, last: it has DLLs whose names GStreamer's have too.
+    // PHP for scripts, when it was not on the PATH.  Last: it has DLLs whose
+    // names GStreamer's have too.
     if (!phpFpm.empty()) {
         path += PATH_SEPARATOR + dirName(phpFpm);
         setenv("PATH", path.c_str(), 1);
