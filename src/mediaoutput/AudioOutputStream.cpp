@@ -794,6 +794,14 @@ void AudioOutputStream::Pull(float* out, uint32_t n, int64_t heardNs, int64_t de
     m_readPos.store(read + take, std::memory_order_release);
 }
 
+void AudioOutputStream::SkipQueued(uint64_t frames) {
+    uint64_t read = std::max(m_readPos.load(std::memory_order_relaxed), m_dropTo.load(std::memory_order_acquire));
+    uint64_t write = m_writePos.load(std::memory_order_acquire);
+    if (write > read) {
+        m_readPos.store(read + std::min(frames, write - read), std::memory_order_release);
+    }
+}
+
 uint64_t AudioOutputStream::WriteQueueLocked(const float* data, size_t frames) {
     if (!m_streamOpen || m_ringFrames == 0 || frames == 0) {
         return UINT64_MAX;

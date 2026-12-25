@@ -222,6 +222,8 @@ protected:
     // and reaches the device (see CycleRecord).  On the output's own thread;
     // takes no lock.
     void Pull(float* out, uint32_t n, int64_t heardNs, int64_t deviceNs);
+    // Likewise: pass over the next `frames` of the queue, or what there is.
+    void SkipQueued(uint64_t frames);
 
     enum class State { Closed,
                        Opening,

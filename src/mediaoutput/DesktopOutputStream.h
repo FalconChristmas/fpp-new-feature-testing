@@ -36,6 +36,12 @@ private:
     void MixPull(float* stereo, uint32_t frames, int64_t deviceNs, int64_t heardNs) override;
 
     uint32_t m_device = 0;             // the mixer's device the clock follows
+    uint32_t m_breaksSeen = 0;         // m_breaks when the clock was last held to it
+
+    // The device's thread.
+    int64_t m_nextHeardNs = 0;         // when what it takes next is heard, if nothing is lost
+    uint32_t m_padFrames = 0;          // silence still to play first
+    std::atomic<uint32_t> m_breaks{ 0 };  // times it didn't carry on from there
 };
 
 #endif
