@@ -45,18 +45,8 @@ constexpr int kLinkCheckIntervalMs = 50;
 // With no card to watch (a group of network sinks), how long the stream must
 // have been linked before it is trusted to be on the real driver.
 constexpr int kNoCardSettleMs = 150;
-// The card clock (see DisciplineClock()).  How often the card's position is
-// read, how much of its history the rate is fitted over, how fast a phase
-// error is closed, and how far the clock may be pushed off the system's.
+// How often the card's position is read (see DisciplineClock()).
 constexpr int kClockSampleMs = 250;
-constexpr double kClockWindowS = 120.0;
-constexpr double kClockMinFitS = 4.0;
-constexpr double kClockPhaseGain = 1.0 / 20.0;   // per second of error, per second
-constexpr double kClockMaxPhaseSlew = 500e-6;
-constexpr double kClockMaxOffset = 2000e-6;
-// A jump this big in the card's position is a restart or an xrun, not drift:
-// start again from it rather than chase it.
-constexpr double kClockMaxPhaseError = 0.050;
 // How long after one of our own flushes the card stopping or restarting is
 // put down to the flush.  A flush takes the stream inactive and back, and
 // where it is the card's only follower (a Pi 4's headphone jack) PipeWire
@@ -360,11 +350,6 @@ bool PipeWireOutputStream::StreamLinked() {
 // rate.
 // ---------------------------------------------------------------------------
 
-void PipeWireOutputStream::ResetClockSyncLocked() {
-    m_syncAnchored = false;
-    m_syncWindow.clear();
-}
-
 // `trigger` is when the stream was last started (trigger_time), "" if the
 // file has none: a restart changes it, hw_ptr wrapping doesn't.
 static bool ReadCardPosition(const std::string& path, int64_t& hw, std::string& trigger) {
@@ -494,62 +479,8 @@ bool PipeWireOutputStream::DisciplineClock() {
     m_syncTrigger = trigger;
     int64_t pos = hw + m_syncWrap;
 
-    GstClockTime cInt, cExt, num, den;
-    gst_clock_get_calibration(m_clock, &cInt, &cExt, &num, &den);
-    GstClockTime external = gst_clock_adjust_with_calibration(m_clock, internal, cInt, cExt, num, den);
-
-    double cardS = m_syncAnchored ? (double)(pos - m_syncHw0) / m_syncCardRate : 0.0;
-    double clockS = m_syncAnchored ? (double)(GstClockTimeDiff)(external - m_syncExt0) / GST_SECOND : 0.0;
-    double phase = cardS - clockS;  // > 0: the card is ahead of the clock
-    if (!m_syncAnchored || restarted || std::fabs(phase) > kClockMaxPhaseError) {
-        lostTime = lostTime || (m_syncAnchored && m_feed && (restarted ? !ownRestart : phase < -kClockMaxPhaseError));
-        if (m_syncAnchored) {
-            LogDebug(VB_MEDIAOUT, "PipeWire output stream %d: card clock re-anchored (phase %.1f ms)\n",
-                     m_slot, phase * 1000.0);
-        }
-        // Start (again) from here, keeping the rate learnt so far.
-        m_syncAnchored = true;
-        m_syncHw0 = pos;
-        m_syncInt0 = internal;
-        m_syncExt0 = external;
-        m_syncWindow.clear();
-        cardS = clockS = phase = 0.0;
-    }
     m_syncLastHw = hw;
-    m_syncLastInt = internal;
-
-    double intS = (double)(internal - m_syncInt0) / GST_SECOND;
-    m_syncWindow.emplace_back(intS, cardS);
-    while (m_syncWindow.size() > 2 && intS - m_syncWindow.front().first > kClockWindowS) {
-        m_syncWindow.pop_front();
-    }
-    double rate = m_clockRate.load(std::memory_order_relaxed);
-    if (intS - m_syncWindow.front().first >= kClockMinFitS) {
-        double mx = 0, my = 0;
-        for (auto& [x, y] : m_syncWindow) {
-            mx += x;
-            my += y;
-        }
-        mx /= m_syncWindow.size();
-        my /= m_syncWindow.size();
-        double sxy = 0, sxx = 0;
-        for (auto& [x, y] : m_syncWindow) {
-            sxy += (x - mx) * (y - my);
-            sxx += (x - mx) * (x - mx);
-        }
-        if (sxx > 0) {
-            rate = std::clamp(sxy / sxx, 1.0 - kClockMaxOffset, 1.0 + kClockMaxOffset);
-            m_clockRate = rate;
-        }
-    }
-    double applied = rate + std::clamp(phase * kClockPhaseGain, -kClockMaxPhaseSlew, kClockMaxPhaseSlew);
-    applied = std::clamp(applied, 1.0 - kClockMaxOffset, 1.0 + kClockMaxOffset);
-    // Continuous at `internal`: only the rate from here on changes.
-    gst_clock_set_calibration(m_clock, internal, external, (GstClockTime)llround(applied * 1e9), 1000000000ULL);
-    RecalibrateFeedClockLocked(internal);
-    LogExcess(VB_MEDIAOUT, "PipeWire output stream %d: card %+.1f ppm, phase %+.2f ms, clock %+.1f ppm\n",
-              m_slot, (rate - 1.0) * 1e6, phase * 1000.0, (applied - 1.0) * 1e6);
-    return lostTime;
+    return FollowCardLocked(internal, pos, m_syncCardRate, restarted, ownRestart, lostTime);
 }
 
 // How much later than PipeWire says the card really plays what it is given.

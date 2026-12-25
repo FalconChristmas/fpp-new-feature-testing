@@ -69,7 +69,6 @@ private:
     bool CardRunning();
     bool StreamLinked();
     void ResetCardQueue();
-    void ResetClockSyncLocked();
 
     bool m_linked = false;
     bool m_cardWasRunning = false;     // someone else had the card running when we opened
@@ -87,16 +86,9 @@ private:
     // DisciplineClock()'s state.
     std::string m_syncPath;            // the card the fields below describe
     int m_syncCardRate = 0;            // its nominal rate
-    bool m_syncAnchored = false;
-    int64_t m_syncHw0 = 0;             // hw_ptr at the anchor...
-    GstClockTime m_syncInt0 = 0;       // ...the clock's internal time then...
-    GstClockTime m_syncExt0 = 0;       // ...and its own time then
     int64_t m_syncLastHw = 0;          // hw_ptr as last read
     int64_t m_syncWrap = 0;            // added to hw_ptr for each time it wrapped
     std::string m_syncTrigger;         // the card's trigger_time as last read
-    GstClockTime m_syncLastInt = 0;
-    // (seconds of internal time, seconds of card time) since the anchor.
-    std::deque<std::pair<double, double>> m_syncWindow;
     // MeasureCardQueue()'s state, on the worker thread only.
     std::string m_cqPath;              // the card being measured
     std::string m_cqTrigger;           // its trigger_time: a change is a restart

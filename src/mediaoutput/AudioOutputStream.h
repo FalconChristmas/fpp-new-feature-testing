@@ -39,8 +39,12 @@ public:
     // the channel output thread keeps running after output goes idle.
     static constexpr int LINGER_MS = 5000;
 
+    // Whether sound plays through these streams here: PipeWire is the media
+    // backend.
+    static bool Available();
+
     // The slot's stream, or nullptr for a slot outside 1..MAX_SLOTS or when
-    // PipeWire is not the media backend.
+    // they aren't Available().
     static AudioOutputStream* ForSlot(int slot);
 
     // Open the slot's stream now if it isn't, and keep it open for at least
@@ -56,6 +60,9 @@ public:
     // stream that is always running.  Clearing it lets the stream close after
     // the usual linger.
     static void SetKeepOpen(bool keepOpen);
+
+    // Have the worker look at the streams now.
+    static void WakeWorker();
 
     // The fixed format every stream carries, as caps fields to append to
     // "audio/x-raw" (",format=F32LE,rate=...,channels=2,layout=interleaved").
@@ -222,7 +229,6 @@ protected:
 
     // Worker-thread side.
     static void WorkerLoop();
-    static void WakeWorker();
     void Service(uint64_t now);  // takes and may drop/retake m_lock
     void CloseLocked(const char* why);
     void ForgetFailureLocked();
@@ -252,6 +258,8 @@ protected:
     void Flush(FlushFor why);
     static GstFlowReturn OnFeedSample(GstElement* appsink, gpointer userData);
     void EnsureClocksLocked();
+    void ResetClockSyncLocked();
+    bool FollowCardLocked(GstClockTime internal, int64_t pos, int cardRate, bool restarted, bool ownRestart, bool lostTime);
     // Re-derive the feed clock from the card clock and m_feedSpeed, continuous
     // at `internal` (called whenever either changes).
     void RecalibrateFeedClockLocked(GstClockTime internal);
@@ -366,6 +374,14 @@ protected:
     float m_rsHist[15 * 2] = {};
     int m_rsHistFrames = 0;
     std::atomic<double> m_clockRate{ 1.0 };
+    // FollowCardLocked()'s state.
+    bool m_syncAnchored = false;
+    int64_t m_syncHw0 = 0;             // the card's position at the anchor...
+    GstClockTime m_syncInt0 = 0;       // ...the clock's internal time then...
+    GstClockTime m_syncExt0 = 0;       // ...and its own time then
+    GstClockTime m_syncLastInt = 0;
+    // (seconds of internal time, seconds of card time) since the anchor.
+    std::deque<std::pair<double, double>> m_syncWindow;
     // The card was seen stopped under a feed (an xrun): flush once it runs
     // again (see DisciplineClock()).
     bool m_xrunPending = false;

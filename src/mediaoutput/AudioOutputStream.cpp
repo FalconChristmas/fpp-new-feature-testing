@@ -99,6 +99,18 @@ constexpr int kContinueHandoverMs = 3;
 constexpr int kFeedLateToleranceMs = 5;
 constexpr int kContinueMinQueuedMs = 8;
 
+// The card clock (see FollowCardLocked()).  How often the card's position is
+// read, how much of its history the rate is fitted over, how fast a phase
+// error is closed, and how far the clock may be pushed off the system's.
+constexpr double kClockWindowS = 120.0;
+constexpr double kClockMinFitS = 4.0;
+constexpr double kClockPhaseGain = 1.0 / 20.0;   // per second of error, per second
+constexpr double kClockMaxPhaseSlew = 500e-6;
+constexpr double kClockMaxOffset = 2000e-6;
+// A jump this big in the card's position is a restart or an xrun, not drift:
+// start again from it rather than chase it.
+constexpr double kClockMaxPhaseError = 0.050;
+
 std::mutex s_slotsLock;
 std::array<AudioOutputStream*, StreamSlotManager::MAX_SLOTS + 1> s_slots{};
 
@@ -123,8 +135,12 @@ AudioOutputStream::AudioOutputStream(int slot) :
     m_slot(slot) {
 }
 
+bool AudioOutputStream::Available() {
+    return PipeWireOutputStream::Available();
+}
+
 AudioOutputStream* AudioOutputStream::ForSlot(int slot) {
-    if (slot < 1 || slot > StreamSlotManager::MAX_SLOTS || !PipeWireOutputStream::Available()) {
+    if (slot < 1 || slot > StreamSlotManager::MAX_SLOTS || !Available()) {
         return nullptr;
     }
     std::unique_lock<std::mutex> lock(s_slotsLock);
@@ -1023,6 +1039,76 @@ void AudioOutputStream::EnsureClocksLocked() {
         gst_clock_get_calibration(m_clock, &cInt, &cExt, &num, &den);
         gst_clock_set_calibration(m_feedClock, cInt, cExt, num, den);
     }
+}
+
+void AudioOutputStream::ResetClockSyncLocked() {
+    m_syncAnchored = false;
+    m_syncWindow.clear();
+}
+
+// Hold m_clock to a card that has played `pos` frames (at `cardRate`) at the
+// clock's internal time `internal`: its rate is fitted to the card's over the
+// last two minutes, and any accumulated phase error closed over ~20 s.
+// `restarted`: `pos` doesn't follow on from the last one.  `ownRestart`: put
+// that down to one of our own flushes.  Returns `lostTime`, or true if this
+// shows the card lost time while a track was feeding the stream.
+bool AudioOutputStream::FollowCardLocked(GstClockTime internal, int64_t pos, int cardRate, bool restarted,
+                                         bool ownRestart, bool lostTime) {
+    GstClockTime cInt, cExt, num, den;
+    gst_clock_get_calibration(m_clock, &cInt, &cExt, &num, &den);
+    GstClockTime external = gst_clock_adjust_with_calibration(m_clock, internal, cInt, cExt, num, den);
+
+    double cardS = m_syncAnchored ? (double)(pos - m_syncHw0) / cardRate : 0.0;
+    double clockS = m_syncAnchored ? (double)(GstClockTimeDiff)(external - m_syncExt0) / GST_SECOND : 0.0;
+    double phase = cardS - clockS;  // > 0: the card is ahead of the clock
+    if (!m_syncAnchored || restarted || std::fabs(phase) > kClockMaxPhaseError) {
+        lostTime = lostTime || (m_syncAnchored && m_feed && (restarted ? !ownRestart : phase < -kClockMaxPhaseError));
+        if (m_syncAnchored) {
+            LogDebug(VB_MEDIAOUT, "PipeWire output stream %d: card clock re-anchored (phase %.1f ms)\n",
+                     m_slot, phase * 1000.0);
+        }
+        // Start (again) from here, keeping the rate learnt so far.
+        m_syncAnchored = true;
+        m_syncHw0 = pos;
+        m_syncInt0 = internal;
+        m_syncExt0 = external;
+        m_syncWindow.clear();
+        cardS = clockS = phase = 0.0;
+    }
+    m_syncLastInt = internal;
+
+    double intS = (double)(internal - m_syncInt0) / GST_SECOND;
+    m_syncWindow.emplace_back(intS, cardS);
+    while (m_syncWindow.size() > 2 && intS - m_syncWindow.front().first > kClockWindowS) {
+        m_syncWindow.pop_front();
+    }
+    double rate = m_clockRate.load(std::memory_order_relaxed);
+    if (intS - m_syncWindow.front().first >= kClockMinFitS) {
+        double mx = 0, my = 0;
+        for (auto& [x, y] : m_syncWindow) {
+            mx += x;
+            my += y;
+        }
+        mx /= m_syncWindow.size();
+        my /= m_syncWindow.size();
+        double sxy = 0, sxx = 0;
+        for (auto& [x, y] : m_syncWindow) {
+            sxy += (x - mx) * (y - my);
+            sxx += (x - mx) * (x - mx);
+        }
+        if (sxx > 0) {
+            rate = std::clamp(sxy / sxx, 1.0 - kClockMaxOffset, 1.0 + kClockMaxOffset);
+            m_clockRate = rate;
+        }
+    }
+    double applied = rate + std::clamp(phase * kClockPhaseGain, -kClockMaxPhaseSlew, kClockMaxPhaseSlew);
+    applied = std::clamp(applied, 1.0 - kClockMaxOffset, 1.0 + kClockMaxOffset);
+    // Continuous at `internal`: only the rate from here on changes.
+    gst_clock_set_calibration(m_clock, internal, external, (GstClockTime)llround(applied * 1e9), 1000000000ULL);
+    RecalibrateFeedClockLocked(internal);
+    LogExcess(VB_MEDIAOUT, "PipeWire output stream %d: card %+.1f ppm, phase %+.2f ms, clock %+.1f ppm\n",
+              m_slot, (rate - 1.0) * 1e6, phase * 1000.0, (applied - 1.0) * 1e6);
+    return lostTime;
 }
 
 GstClock* AudioOutputStream::Clock() {
