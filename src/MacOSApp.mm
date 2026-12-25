@@ -15,10 +15,14 @@
 
 #import <ApplicationServices/ApplicationServices.h>
 #import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
 
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <string>
 
 #include "MacOSApp.h"
 
@@ -175,6 +179,142 @@ void MacOSHideVideoWindowSoon(int slot) {
     });
 }
 
+// ---- Windows fppd draws itself ---------------------------------------------
+
+// All of it the main thread's.
+struct PixelWindow {
+    NSWindow* window = nil;
+    CALayer* picture = nil;
+    int users = 0;
+    int generation = 0;
+    bool show = false;  // with the next picture
+    bool placed = false; // where it was last left, or once its shape is known
+};
+static std::map<std::string, PixelWindow> s_pixelWindows;
+
+// The newest picture of each window that the main thread has not taken yet.
+static std::mutex s_picturesLock;
+static std::map<std::string, CGImageRef> s_pictures;
+
+static PixelWindow& pixelWindow(const std::string& name) {
+    PixelWindow& w = s_pixelWindows[name];
+    if (!w.window) {
+        w.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(140, 140, 960, 540)
+                                               styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable
+                                                 backing:NSBackingStoreBuffered
+                                                   defer:YES];
+        [w.window setReleasedWhenClosed:NO];
+        [w.window setBackgroundColor:[NSColor blackColor]];
+        [w.window setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
+        NSString* title = [NSString stringWithFormat:@"FPP Display %s", name.c_str()];
+        [w.window setTitle:title];
+        w.placed = [w.window setFrameUsingName:title];
+        [w.window setFrameAutosaveName:title];
+        w.picture = [CALayer layer];
+        w.picture.contentsGravity = kCAGravityResizeAspect;
+        w.picture.magnificationFilter = kCAFilterNearest; // pixels stay square
+        w.picture.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+        NSView* view = [w.window contentView];
+        view.layer = w.picture;
+        view.wantsLayer = YES;
+    }
+    return w;
+}
+
+bool MacOSOpenPixelWindow(const std::string& name) {
+    if (!s_active) {
+        return false;
+    }
+    std::string n = name;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        PixelWindow& w = pixelWindow(n);
+        w.users++;
+        w.generation++; // cancels any pending hide
+        w.show = true;
+    });
+    return true;
+}
+
+void MacOSDrawPixelWindow(const std::string& name, const uint8_t* bgrx, int width, int height) {
+    if (!s_active || width <= 0 || height <= 0) {
+        return;
+    }
+    CFDataRef data = CFDataCreate(nullptr, bgrx, (CFIndex)width * height * 4);
+    if (!data) {
+        return;
+    }
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
+    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef image = CGImageCreate(width, height, 8, 32, (size_t)width * 4, rgb,
+                                     (CGBitmapInfo)kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little,
+                                     provider, nullptr, false, kCGRenderingIntentDefault);
+    CGColorSpaceRelease(rgb);
+    CGDataProviderRelease(provider);
+    CFRelease(data);
+    if (!image) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(s_picturesLock);
+        CGImageRef& next = s_pictures[name];
+        if (next) {
+            // The main thread is behind: it goes straight to this one.
+            CGImageRelease(next);
+            next = image;
+            return;
+        }
+        next = image;
+    }
+    std::string n = name;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CGImageRef next = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(s_picturesLock);
+            std::swap(next, s_pictures[n]);
+        }
+        PixelWindow& w = pixelWindow(n);
+        if (next) {
+            if (!w.placed) {
+                w.placed = true;
+                double iw = CGImageGetWidth(next), ih = CGImageGetHeight(next);
+                double scale = std::min(960 / iw, 720 / ih);
+                [w.window setContentSize:NSMakeSize(std::max(160.0, iw * scale), std::max(90.0, ih * scale))];
+            }
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES]; // no fade from one to the next
+            w.picture.contents = (__bridge id)next;
+            [CATransaction commit];
+            CGImageRelease(next);
+        }
+        if (w.show) {
+            w.show = false;
+            [w.window orderFrontRegardless];
+        }
+    });
+}
+
+void MacOSClosePixelWindowSoon(const std::string& name) {
+    if (!s_active) {
+        return;
+    }
+    std::string n = name;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        PixelWindow& w = pixelWindow(n);
+        if (--w.users > 0) {
+            return;
+        }
+        w.show = false;
+        int generation = w.generation;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            PixelWindow& w = pixelWindow(n);
+            if (w.generation == generation) {
+                [w.window orderOut:nil];
+                w.picture.contents = nil;
+            }
+        });
+    });
+}
+
 // ---- Staying awake --------------------------------------------------------
 
 void MacOSKeepAwake(bool working) {
@@ -188,6 +328,11 @@ void MacOSKeepAwake(bool working) {
         want = NSActivityUserInitiated | NSActivityLatencyCritical;
         for (auto& w : s_videoWindows) {
             if (w.second && [w.second isVisible]) {
+                want |= NSActivityIdleDisplaySleepDisabled;
+            }
+        }
+        for (auto& w : s_pixelWindows) {
+            if ([w.second.window isVisible]) {
                 want |= NSActivityIdleDisplaySleepDisabled;
             }
         }

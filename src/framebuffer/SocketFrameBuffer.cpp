@@ -20,6 +20,7 @@
 
 #include "SocketFrameBuffer.h"
 #include "../SysSocket.h"
+#include "../mediaoutput/VideoWindow.h"
 
 #ifdef USE_FRAMEBUFFER_SOCKET
 
@@ -57,6 +58,7 @@ SocketFrameBuffer::~SocketFrameBuffer() {
 }
 
 void SocketFrameBuffer::DestroyFrameBuffer(void) {
+    closeWindow();
     if (m_buffer) {
         memset(m_buffer, 0, m_bufferSize);
         munmap(m_buffer, m_bufferSize);
@@ -205,7 +207,32 @@ void SocketFrameBuffer::sendFramebufferFrame() {
     if (targetExists) {
         uint16_t data[2] = { 2, (uint16_t)m_cPage };
         sendto(m_fbFd, data, sizeof(data), 0, (struct sockaddr*)&dev_address, sizeof(dev_address));
+        closeWindow();
+    } else {
+        drawWindow();
     }
+}
+
+void SocketFrameBuffer::drawWindow() {
+#ifdef HAS_VIDEO_WINDOW
+    if (!m_windowOpen) {
+        m_windowOpen = OpenPixelWindow(m_device);
+        if (!m_windowOpen) {
+            return;
+        }
+        LogInfo(VB_CHANNELOUT, "Showing framebuffer %s in a window\n", m_device.c_str());
+    }
+    DrawPixelWindow(m_device, m_pageBuffers[m_cPage], m_width, m_height);
+#endif
+}
+
+void SocketFrameBuffer::closeWindow() {
+#ifdef HAS_VIDEO_WINDOW
+    if (m_windowOpen) {
+        ClosePixelWindowSoon(m_device);
+        m_windowOpen = false;
+    }
+#endif
 }
 
 void SocketFrameBuffer::SyncLoop() {
@@ -222,8 +249,13 @@ void SocketFrameBuffer::SyncLoop() {
 }
 
 void SocketFrameBuffer::SyncDisplay(bool pageChanged) {
-    if (!pageChanged)
+    if (!pageChanged) {
+        // a step of a transition, drawn on the page already shown: a viewer
+        // sees it in the shared memory, the window has to be told
+        if (m_windowOpen)
+            drawWindow();
         return;
+    }
 
     if (m_pages == 1)
         return;

@@ -19,6 +19,18 @@
 // Get the handle BEFORE the pipeline starts, never from a GStreamer bus
 // handler (see MacOSShowVideoWindow()).
 
+//
+// A window fppd draws itself, in place of the framebuffer an appliance has:
+// `name` is that framebuffer's ("fb0").  Any thread may call these, and none
+// waits for the window.
+//
+// It appears with the first picture drawn after Open, where it was last left,
+// and is hidden 2 s after as many Closes as Opens.  Closed by the user it stays
+// away until the next Open.  False when there is no desktop to show it on.
+
+#include <cstdint>
+#include <string>
+
 #ifdef PLATFORM_OSX
 #include "../MacOSApp.h"
 
@@ -28,6 +40,9 @@
 inline bool VideoWindowAvailable() { return MacOSAppActive(); }
 inline void* ShowVideoWindow(int slot) { return MacOSShowVideoWindow(slot); }
 inline void HideVideoWindowSoon(int slot) { MacOSHideVideoWindowSoon(slot); }
+inline bool OpenPixelWindow(const std::string& name) { return MacOSOpenPixelWindow(name); }
+inline void DrawPixelWindow(const std::string& name, const uint8_t* bgrx, int width, int height) { MacOSDrawPixelWindow(name, bgrx, width, height); }
+inline void ClosePixelWindowSoon(const std::string& name) { MacOSClosePixelWindowSoon(name); }
 
 #elif defined(PLATFORM_WINDOWS)
 #define HAS_VIDEO_WINDOW
@@ -41,6 +56,10 @@ bool VideoWindowAvailable();
 void* ShowVideoWindow(int slot);
 // Hides it once playback ends, unless it is shown again within 2 s.
 void HideVideoWindowSoon(int slot);
-// Whether any of them is on the screen.
+bool OpenPixelWindow(const std::string& name);
+// The rows top down, 4 bytes a pixel, with none in between.
+void DrawPixelWindow(const std::string& name, const uint8_t* bgrx, int width, int height);
+void ClosePixelWindowSoon(const std::string& name);
+// Whether any window is on the screen.
 bool VideoWindowVisible();
 #endif

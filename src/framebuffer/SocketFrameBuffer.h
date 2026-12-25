@@ -29,10 +29,14 @@ public:
 
     void sendFramebufferConfig();
     void sendFramebufferFrame();
+    // The window that shows it while nothing listens on the socket.
+    void drawWindow();
+    void closeWindow();
 
     int shmemFile = -1;
     struct sockaddr_un dev_address;
     bool targetExists = false;
+    bool m_windowOpen = false;
     ino_t m_lastInode = 0;  // detect the control socket being re-created
 };
 #endif

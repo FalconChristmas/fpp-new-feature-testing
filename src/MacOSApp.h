@@ -11,6 +11,9 @@
  * included LICENSE.LGPL file.
  */
 
+#include <cstdint>
+#include <string>
+
 // macOS only: lets fppd own on-screen windows (the video output window).
 //
 // AppKit requires an NSApplication whose events are pumped on the MAIN thread;
@@ -53,3 +56,8 @@ void* MacOSShowVideoWindow(int slot);
 // MacOSShowVideoWindow() for the same slot, so the window does not flicker
 // between consecutive playlist items.
 void MacOSHideVideoWindowSoon(int slot);
+
+// See mediaoutput/VideoWindow.h.
+bool MacOSOpenPixelWindow(const std::string& name);
+void MacOSDrawPixelWindow(const std::string& name, const uint8_t* bgrx, int width, int height);
+void MacOSClosePixelWindowSoon(const std::string& name);

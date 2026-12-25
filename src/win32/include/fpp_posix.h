@@ -37,7 +37,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#ifndef NOGDI
+#if !defined(NOGDI) && !defined(FPP_WITH_GDI)
 #define NOGDI
 #endif
 #ifndef _CRT_RAND_S

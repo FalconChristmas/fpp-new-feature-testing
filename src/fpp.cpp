@@ -150,7 +150,7 @@ void GetFrameBufferDevices(Json::Value& v, bool debug) {
 #endif
 
     if (v.size() == 0) {
-#ifdef PLATFORM_OSX
+#if defined(PLATFORM_OSX) || defined(PLATFORM_WINDOWS)
         if (debug) {
             v["fb0"] = Json::Value(Json::objectValue);
             v["fb1"] = Json::Value(Json::objectValue);
