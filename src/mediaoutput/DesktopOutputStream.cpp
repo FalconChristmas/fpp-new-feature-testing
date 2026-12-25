@@ -91,7 +91,9 @@ void DesktopOutputStream::MixPull(float* stereo, uint32_t frames, int64_t device
         int64_t lost = heardNs + (int64_t)m_padFrames * 1000000000LL / kRate - m_nextHeardNs;
         if (lost > kBreakNs) {
             uint64_t skip = (uint64_t)(lost * kRate / 1000000000LL);
-            SkipQueued(skip);
+            uint32_t unwait = (uint32_t)std::min<uint64_t>(skip, m_padFrames);
+            m_padFrames -= unwait;
+            SkipQueued(skip - unwait);
             m_breaks.fetch_add(1, std::memory_order_relaxed);
         } else if (lost < -kBreakNs) {
             m_padFrames += (uint32_t)(-lost * kRate / 1000000000LL);
