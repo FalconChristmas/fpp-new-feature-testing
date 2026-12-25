@@ -36,7 +36,7 @@
 #include "OpusRTPManager.h"
 
 class PixelOverlayModel;
-class PipeWireOutputStream;
+class AudioOutputStream;
 class VideoDisplay;
 
 class GStreamerOutput : public MediaOutputBase {
@@ -525,7 +525,7 @@ private:
     // How many of a pixel overlay video's frames were dropped late.
     void LogVideoOverlayDrops();
     // A track that carried on the output stream's timeline
-    // (PipeWireOutputStream::ContinueTimeline()) runs on a base time a feed
+    // (AudioOutputStream::ContinueTimeline()) runs on a base time a feed
     // lead earlier than its sound, with its feed's ts-offset at 0 rather than
     // minus that lead: a sink can't render a buffer before its base time, so a
     // negative ts-offset can't hand the first buffers over early, and the
@@ -588,8 +588,8 @@ private:
 
     // Audio-only PipeWire playback feeds the slot's persistent output stream
     // through this appsink instead of owning a pipewiresink (see
-    // PipeWireOutputStream.h).  Both null on every other path.
-    PipeWireOutputStream* m_pwStream = nullptr;
+    // AudioOutputStream.h).  Both null on every other path.
+    AudioOutputStream* m_pwStream = nullptr;
     GstElement* m_pwFeed = nullptr;
     // Go() acquired m_pwStream.  A prepared output that never played must
     // not give back a use of the stream it never took.

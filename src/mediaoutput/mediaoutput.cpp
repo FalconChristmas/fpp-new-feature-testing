@@ -44,7 +44,7 @@
 #include "AES67Manager.h"
 #include "GStreamerOut.h"
 #include "OpusRTPManager.h"
-#include "PipeWireOutputStream.h"
+#include "AudioOutputStream.h"
 #include "StreamSlotManager.h"
 #include "VideoDisplay.h"
 #include "VideoOutputManager.h"
@@ -232,9 +232,9 @@ void InitMediaOutput(void) {
 #endif
 #ifdef HAS_GSTREAMER
     GStreamerOutput::PreloadAsync();
-    PipeWireOutputStream::SetKeepOpen(getSettingInt("PipeWireKeepOutputOpen") != 0);
+    AudioOutputStream::SetKeepOpen(getSettingInt("PipeWireKeepOutputOpen") != 0);
     registerSettingsListener("PipeWireOutputStream", "PipeWireKeepOutputOpen", [](const std::string& value) {
-        PipeWireOutputStream::SetKeepOpen(!value.empty() && value != "0");
+        AudioOutputStream::SetKeepOpen(!value.empty() && value != "0");
     });
 #endif
 }
@@ -248,7 +248,7 @@ void CleanupMediaOutput(void) {
     CloseMediaOutput();
     ShutdownPreparedMediaOutput();
 #ifdef HAS_GSTREAMER
-    PipeWireOutputStream::ShutdownAll();
+    AudioOutputStream::ShutdownAll();
 #endif
 #ifdef HAS_VIDEO_DISPLAY
     VideoDisplay::ShutdownAll();
@@ -257,7 +257,7 @@ void CleanupMediaOutput(void) {
 
 void PrewarmMediaOutput(int holdMs) {
 #ifdef HAS_GSTREAMER
-    PipeWireOutputStream::Prewarm(1, holdMs);
+    AudioOutputStream::Prewarm(1, holdMs);
     // The playlist may open with a video; slot 1's overlay and RTP members
     // (if it has any) are built and waiting.
     VideoOutputManager::Instance().Prewarm(1, holdMs);
@@ -1005,7 +1005,7 @@ void PrepareMediaOutput(const std::string& mediaFilename, const std::string& vid
     std::string vo = videoOut;
     // A video to a display, or (on PipeWire) anything whose sound plays
     // through the slot's output stream, where the next track then carries on
-    // the stream's timeline (PipeWireOutputStream::ContinueTimeline()).  What
+    // the stream's timeline (AudioOutputStream::ContinueTimeline()).  What
     // can't be prepared after all, GStreamerOutput::Prepare() turns down.
     bool displayVideo = IsExtensionVideo(ext) && IsHDMIOut(vo);
     bool streamed = isPipeWireBackend() && (IsExtensionAudio(ext) || IsExtensionVideo(ext));

@@ -73,6 +73,7 @@ OBJECTS_fpp_so += \
 	mediaoutput/AES67Manager.o \
 	mediaoutput/AudioSourceRegistry.o \
 	mediaoutput/AudioLevelMonitor.o \
+	mediaoutput/AudioOutputStream.o \
 	mediaoutput/OpusRTPManager.o \
 	mediaoutput/RTSPOutputManager.o \
 	mediaoutput/PipeWireGraphConfig.o \

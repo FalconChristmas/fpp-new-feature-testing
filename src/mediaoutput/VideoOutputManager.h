@@ -219,7 +219,7 @@ public:
     void Prewarm(int streamSlot, int holdMs);
 
     /// How long a parked or prewarmed member is kept, as the audio stream
-    /// lingers (PipeWireOutputStream::LINGER_MS).
+    /// lingers (AudioOutputStream::LINGER_MS).
     static constexpr int LINGER_MS = 5000;
 
     /// Bumped by every StopConsumers().  A producer reads it when it is set

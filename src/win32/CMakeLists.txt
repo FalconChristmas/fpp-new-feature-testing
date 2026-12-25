@@ -198,6 +198,7 @@ fpp_program(fppd
     mediadetails.cpp
     mediaoutput/AES67Manager.cpp
     mediaoutput/AudioLevelMonitor.cpp
+    mediaoutput/AudioOutputStream.cpp
     mediaoutput/AudioSourceRegistry.cpp
     mediaoutput/DrmCards.cpp
     mediaoutput/GStreamerOut.cpp

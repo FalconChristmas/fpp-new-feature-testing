@@ -71,7 +71,7 @@
 
 #include "common.h"
 #include "log.h"
-#include "PipeWireOutputStream.h"
+#include "AudioOutputStream.h"
 #include "StreamSlotManager.h"
 
 #include <array>
@@ -2225,7 +2225,7 @@ GStreamerOutput::GStreamerOutput(const std::string& mediaFilename, MediaOutputSt
     // stream.  Start bringing it up now: a MultiSync remote constructs this on
     // the master's media-open packet, well before the start packet arrives.
     if (m_videoOut == "--Disabled--" || m_videoOut.empty()) {
-        PipeWireOutputStream::Prewarm(m_streamSlot, PipeWireOutputStream::LINGER_MS);
+        AudioOutputStream::Prewarm(m_streamSlot, AudioOutputStream::LINGER_MS);
     } else if (m_videoOut.starts_with("HDMI") || m_videoOut.starts_with("--HDMI") ||
                m_videoOut.starts_with("DSI-") || m_videoOut.starts_with("Composite-")) {
         // A video for a display, so for the slot's video group: build its
@@ -2331,7 +2331,7 @@ int GStreamerOutput::Start(int msTime) {
         // the flush has the entire pipeline-build time (~50-100ms) to complete
         // before audio actually starts flowing.  Not for a track that will
         // carry on the output stream's timeline (see StartFlushes()).
-        m_flushesDeferred = PipeWireOutputStream::SlotMayCarryOn(m_streamSlot);
+        m_flushesDeferred = AudioOutputStream::SlotMayCarryOn(m_streamSlot);
         if (!m_flushesDeferred) {
             FlushPipeWireDelayBuffers();
         }
@@ -2651,8 +2651,8 @@ int GStreamerOutput::Start(int msTime) {
     // on the stream's feed clock, the picture keeps time with the sound -- and
     // a remote steers both (AdjustFeedSpeed()).  A video with no sound, or
     // more than two channels, keeps the old sink.
-    PipeWireOutputStream* videoPwStream = (usePipeWire && mediaChannels >= 1 && mediaChannels <= 2)
-                                              ? PipeWireOutputStream::ForSlot(m_streamSlot)
+    AudioOutputStream* videoPwStream = (usePipeWire && mediaChannels >= 1 && mediaChannels <= 2)
+                                              ? AudioOutputStream::ForSlot(m_streamSlot)
                                               : nullptr;
 
     // A prepared pipeline must never have an audio sink of its own: waiting
@@ -2666,7 +2666,7 @@ int GStreamerOutput::Start(int msTime) {
     m_prepareCheckChannels = false;
     if (m_preparing) {
         if (!videoPwStream && usePipeWire && mediaChannels == 0) {
-            videoPwStream = PipeWireOutputStream::ForSlot(m_streamSlot);
+            videoPwStream = AudioOutputStream::ForSlot(m_streamSlot);
             m_prepareCheckChannels = videoPwStream != nullptr;
         }
         if (!videoPwStream) {
@@ -2755,8 +2755,8 @@ int GStreamerOutput::Start(int msTime) {
 
         GstElement* rateCapsfilter = gst_element_factory_make("capsfilter", "ratecaps");
         // Feeding the output stream, the sound must arrive in its one fixed
-        // format (see PipeWireOutputStream::CapsFields()).
-        GstCaps* rateCaps = videoPwStream ? gst_caps_from_string(("audio/x-raw" + PipeWireOutputStream::CapsFields()).c_str())
+        // format (see AudioOutputStream::CapsFields()).
+        GstCaps* rateCaps = videoPwStream ? gst_caps_from_string(("audio/x-raw" + AudioOutputStream::CapsFields()).c_str())
                             : decodeRate  ? gst_caps_new_simple("audio/x-raw", "rate", G_TYPE_INT, decodeRate, NULL)
                                           : gst_caps_new_empty_simple("audio/x-raw");
         g_object_set(rateCapsfilter, "caps", rateCaps, NULL);
@@ -2989,8 +2989,8 @@ int GStreamerOutput::Start(int msTime) {
 
         GstElement* rateCapsfilter = gst_element_factory_make("capsfilter", "ratecaps");
         // Feeding the output stream, the sound must arrive in its one fixed
-        // format (see PipeWireOutputStream::CapsFields()).
-        GstCaps* rateCaps = videoPwStream ? gst_caps_from_string(("audio/x-raw" + PipeWireOutputStream::CapsFields()).c_str())
+        // format (see AudioOutputStream::CapsFields()).
+        GstCaps* rateCaps = videoPwStream ? gst_caps_from_string(("audio/x-raw" + AudioOutputStream::CapsFields()).c_str())
                             : decodeRate  ? gst_caps_new_simple("audio/x-raw", "rate", G_TYPE_INT, decodeRate, NULL)
                                           : gst_caps_new_empty_simple("audio/x-raw");
         g_object_set(rateCapsfilter, "caps", rateCaps, NULL);
@@ -3565,7 +3565,7 @@ int GStreamerOutput::Start(int msTime) {
         // On PipeWire, play through the slot's persistent output stream rather
         // than a pipewiresink of our own: a new PipeWire stream per track is
         // most of a second of silence on slow boards (see
-        // PipeWireOutputStream.h).  The appsink syncs, so this pipeline still
+        // AudioOutputStream.h).  The appsink syncs, so this pipeline still
         // paces the audio.
         //
         // That stream's format is fixed for its lifetime (pipewiresink never
@@ -3574,11 +3574,11 @@ int GStreamerOutput::Start(int msTime) {
         // pipeline converts to it.  Files with more than two channels keep a
         // pipewiresink of their own, where the channel-order workaround above
         // applies.
-        PipeWireOutputStream* pwStream = (usePipeWire && mediaChannels <= 2)
-                                             ? PipeWireOutputStream::ForSlot(m_streamSlot)
+        AudioOutputStream* pwStream = (usePipeWire && mediaChannels <= 2)
+                                             ? AudioOutputStream::ForSlot(m_streamSlot)
                                              : nullptr;
         if (pwStream) {
-            rateCaps = PipeWireOutputStream::CapsFields();
+            rateCaps = AudioOutputStream::CapsFields();
         }
         std::string audioSinkStr = pwStream ? std::string("appsink name=pwfeed sync=true enable-last-sample=false") : sinkStr;
         std::string pipelineStr =
@@ -3771,7 +3771,7 @@ int GStreamerOutput::Start(int msTime) {
     // its own.  It runs on the stream's card clock: a monotonic clock like the
     // system's, but held to the rate the card actually plays at, so the feed
     // delivers exactly what the card takes (the "sub-ms per minute" above is
-    // not true of real cards -- see PipeWireOutputStream::DisciplineClock()).
+    // not true of real cards -- see AudioOutputStream::DisciplineClock()).
     // Video in the same pipeline then keeps time with its own sound.  (It is
     // the stream's feed clock: the card clock, unless a MultiSync remote
     // steers this track's speed -- see AdjustFeedSpeed().)
@@ -3887,7 +3887,7 @@ int GStreamerOutput::StartPrepared() {
     StreamSlotManager::Instance().ClaimSlot(m_streamSlot, this);
     m_claimedSlot = true;
     m_soundEndMs = 0;
-    m_flushesDeferred = PipeWireOutputStream::SlotMayCarryOn(m_streamSlot);
+    m_flushesDeferred = AudioOutputStream::SlotMayCarryOn(m_streamSlot);
     if (!m_flushesDeferred) {
         StartFlushes();
     }
@@ -3991,7 +3991,7 @@ int GStreamerOutput::Go(int msTime, const std::string& pipelineSinkName, double 
         gst_object_ref(pipeline);
         GstElement* volume = m_volume ? GST_ELEMENT(gst_object_ref(m_volume)) : nullptr;
         // A per-slot singleton that is never freed, so safe to capture.
-        PipeWireOutputStream* pwStream = m_pwStream;
+        AudioOutputStream* pwStream = m_pwStream;
         // Only a pipeline whose clocked sinks are the stream's feed and the
         // persistent display may carry on the stream's timeline: the start
         // thread shifts exactly those (see m_timelineShiftNs).
@@ -4134,7 +4134,7 @@ int GStreamerOutput::Go(int msTime, const std::string& pipelineSinkName, double 
                         // and the feed's ts-offset that much less negative
                         // (see m_timelineShiftNs).  The picture is held back
                         // by the same to match.
-                        int64_t lead = PipeWireOutputStream::FeedLeadNs();
+                        int64_t lead = AudioOutputStream::FeedLeadNs();
                         gst_element_set_start_time(pipeline, GST_CLOCK_TIME_NONE);
                         gst_element_set_base_time(pipeline, base - early + (GstClockTime)holdMs * GST_MSECOND);
                         g_object_set(pwFeed, "ts-offset", (gint64)(early - lead), NULL);
@@ -4499,7 +4499,7 @@ int GStreamerOutput::Stop(void) {
             // These are what Close() would run inside its m_pipeline guard;
             // that guard will be skipped because we null the members here.
             // (And on the same terms: see Close().)
-            if (m_claimedSlot && !(fedPipeWireStream && PipeWireOutputStream::SlotMayCarryOn(m_streamSlot))) {
+            if (m_claimedSlot && !(fedPipeWireStream && AudioOutputStream::SlotMayCarryOn(m_streamSlot))) {
                 FlushPipeWireDelayBuffers();
 #ifdef HAS_AES67_GSTREAMER
                 if (AES67Manager::INSTANCE.IsActive()) {
@@ -4763,7 +4763,7 @@ void GStreamerOutput::EndTimelineShift() {
         return;
     }
     if (m_pwFeed) {
-        g_object_set(m_pwFeed, "ts-offset", (gint64)-PipeWireOutputStream::FeedLeadNs(), NULL);
+        g_object_set(m_pwFeed, "ts-offset", (gint64)-AudioOutputStream::FeedLeadNs(), NULL);
     }
     // The picture follows at the next AlignPictureToSound().
 }
@@ -5524,7 +5524,7 @@ int GStreamerOutput::Process(void) {
                             // flush mid-track, the feed's buffers coming that
                             // early into an empty queue): a measurement that
                             // says so is not of this track.
-                            measured = latNs > -(PipeWireOutputStream::FeedLeadNs() + (int64_t)(50 * GST_MSECOND));
+                            measured = latNs > -(AudioOutputStream::FeedLeadNs() + (int64_t)(50 * GST_MSECOND));
                             if (measured) {
                                 AlignPictureToSound(latNs);
                                 if (m_streamSlot >= 1 && m_streamSlot <= StreamSlotManager::MAX_SLOTS) {
@@ -5934,7 +5934,7 @@ GstBusSyncReply GStreamerOutput::BusSyncHandler(GstBus* bus, GstMessage* msg, gp
             // measures it.  Read now, before the stream lays silence behind it
             // for the next track.
             if (self->m_feedsStream) {
-                int64_t queued = PipeWireOutputStream::QueuedAheadNsForSlot(self->m_streamSlot);
+                int64_t queued = AudioOutputStream::QueuedAheadNsForSlot(self->m_streamSlot);
                 if (queued >= 0) {
                     self->m_soundEndMs = GetMonotonicTimeMS() + (uint64_t)(queued / 1000000);
                 }
@@ -6150,7 +6150,7 @@ int GStreamerOutput::Close(void) {
     // Neither for a prepared output thrown away unplayed (the delay lines
     // and sends carry the track that is playing), nor for one whose sound
     // the next track carries on from: its tail is still on its way out.
-    bool flushTail = m_claimedSlot && !(m_pwStream && PipeWireOutputStream::SlotMayCarryOn(m_streamSlot));
+    bool flushTail = m_claimedSlot && !(m_pwStream && AudioOutputStream::SlotMayCarryOn(m_streamSlot));
     if (m_pipeline && flushTail) {
         // Flush PipeWire filter-chain delay buffers: a delayed group
         // member's chain still holds the end of this track (see
@@ -6556,7 +6556,7 @@ int GStreamerOutput::AdjustSpeed(float masterMediaPosition) {
 //
 // Here the speed is the stream's feed speed: the feed clock runs that much
 // faster or slower and the stream resamples to the card's rate, so the media
-// really plays faster or slower (PipeWireOutputStream::SetFeedSpeed()).  A
+// really plays faster or slower (AudioOutputStream::SetFeedSpeed()).  A
 // PI servo on the error holds it, within +-0.5% (under 9 cents of pitch;
 // card-to-card drift needs well under 0.1%).  An error too big to slew away
 // in a few seconds -- a remote starting late, a missed sync -- is one
