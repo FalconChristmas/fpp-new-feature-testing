@@ -72,6 +72,10 @@
 #include "common.h"
 #include "log.h"
 #include "AudioOutputStream.h"
+#include "config.h"
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+#include "DesktopAudioMixer.h"
+#endif
 #include "StreamSlotManager.h"
 
 #include <array>
@@ -1646,6 +1650,9 @@ void GStreamerOutput::PreloadAsync() {
 }
 
 std::string GStreamerOutput::PipeWireSinkNameForSlot(int slot) {
+    if (!isPipeWireBackend()) {
+        return ""; // left over from another computer's settings
+    }
     std::string sinkName = getSetting("PipeWireSinkName");
     // For multi-stream slots > 1, check for a per-slot PipeWire sink setting.
     // Format: PipeWireSinkName_2, PipeWireSinkName_3, etc.
@@ -1694,7 +1701,7 @@ static const char* GetAlsaDirectSinkName() {
 // The device AudioOutput names, as the sink wants it.  Empty for the default
 // one, which is also what plays while the chosen one is not connected; the
 // warning about that goes away when it is back at a later track's start.
-static std::string DesktopSinkDevice() {
+std::string DesktopSinkDevice() {
     static std::mutex lock;
     static std::string warning;
     std::lock_guard<std::mutex> l(lock);
@@ -2651,7 +2658,7 @@ int GStreamerOutput::Start(int msTime) {
     // on the stream's feed clock, the picture keeps time with the sound -- and
     // a remote steers both (AdjustFeedSpeed()).  A video with no sound, or
     // more than two channels, keeps the old sink.
-    AudioOutputStream* videoPwStream = (usePipeWire && mediaChannels >= 1 && mediaChannels <= 2)
+    AudioOutputStream* videoPwStream = (mediaChannels >= 1 && mediaChannels <= 2)
                                               ? AudioOutputStream::ForSlot(m_streamSlot)
                                               : nullptr;
 
@@ -2665,13 +2672,18 @@ int GStreamerOutput::Start(int msTime) {
     // and anything else leaves the prepared pipeline to be built again.
     m_prepareCheckChannels = false;
     if (m_preparing) {
-        if (!videoPwStream && usePipeWire && mediaChannels == 0) {
+        if (!videoPwStream && mediaChannels == 0) {
             videoPwStream = AudioOutputStream::ForSlot(m_streamSlot);
             m_prepareCheckChannels = videoPwStream != nullptr;
         }
         if (!videoPwStream) {
             LogDebug(VB_MEDIAOUT, "GStreamer: %s would have an audio sink of its own; not preparing it\n",
                      m_mediaFilename.c_str());
+            return 0;
+        }
+        if (m_videoWindow) {
+            // The slot has one window, and the playing video is in it.
+            LogDebug(VB_MEDIAOUT, "GStreamer: %s plays in a window; not preparing it\n", m_mediaFilename.c_str());
             return 0;
         }
     }
@@ -3574,7 +3586,7 @@ int GStreamerOutput::Start(int msTime) {
         // pipeline converts to it.  Files with more than two channels keep a
         // pipewiresink of their own, where the channel-order workaround above
         // applies.
-        AudioOutputStream* pwStream = (usePipeWire && mediaChannels <= 2)
+        AudioOutputStream* pwStream = (mediaChannels <= 2)
                                              ? AudioOutputStream::ForSlot(m_streamSlot)
                                              : nullptr;
         if (pwStream) {
@@ -3709,6 +3721,7 @@ int GStreamerOutput::Start(int msTime) {
     if (m_volumeAdjust != 0) {
         targetVolume *= pow(10.0, m_volumeAdjust / 2000.0); // volAdj is in 0.01dB units
     }
+    targetVolume *= OwnSinkGain();
     // The volume element rejects anything over 10.0 (+20 dB) and keeps the
     // old value -- mid-ramp that would leave the song stuck at a fraction.
     targetVolume = std::min(targetVolume, 10.0);
@@ -5113,6 +5126,9 @@ static std::vector<int> AlsaCardsFedBy(const std::string& sinkName) {
 }
 
 int GStreamerOutput::PipeWireGraphRate() {
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+    return DesktopAudioMixer::RATE;
+#endif
     int rate = GetPipeWireGraphRate();
     return rate > 0 ? rate : 48000;
 }
@@ -6826,6 +6842,15 @@ GstElement* GStreamerOutput::RefVolumeElement() {
     return GST_ELEMENT(gst_object_ref(m_volume));
 }
 
+double GStreamerOutput::OwnSinkGain() {
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+    if (DesktopAudioMixer::Enabled() && !m_pwStream) {
+        return masterVolumeGain(getVolume());
+    }
+#endif
+    return 1.0;
+}
+
 void GStreamerOutput::SetVolume(int volume) {
     TrySetVolume(volume);
 }
@@ -6835,6 +6860,11 @@ bool GStreamerOutput::TrySetVolume(int volume) {
     if (vol) {
         // volume parameter is 0-100 percentage
         double linearVol = volume / 100.0 * m_fileGain;
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+        if (DesktopAudioMixer::Enabled()) {
+            linearVol = std::min(m_fileGain * pow(10.0, m_volumeAdjust / 2000.0) * OwnSinkGain(), 10.0);
+        }
+#endif
         g_object_set(vol, "volume", linearVol, NULL);
         gst_object_unref(vol);
         LogDebug(VB_MEDIAOUT, "GStreamer volume set to %d%% (%.2f)\n", volume, linearVol);
@@ -6976,7 +7006,7 @@ void GStreamerOutput::SetVolumeAdjustment(int volAdj) {
         return;
     }
     if (GstElement* vol = RefVolumeElement()) {
-        double linearVol = std::min(m_fileGain * pow(10.0, volAdj / 2000.0), 10.0);
+        double linearVol = std::min(m_fileGain * pow(10.0, volAdj / 2000.0) * OwnSinkGain(), 10.0);
         g_object_set(vol, "volume", linearVol, NULL);
         gst_object_unref(vol);
     }

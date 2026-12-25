@@ -45,6 +45,10 @@
 #include "GStreamerOut.h"
 #include "OpusRTPManager.h"
 #include "AudioOutputStream.h"
+#include "config.h"
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+#include "DesktopAudioMixer.h"
+#endif
 #include "StreamSlotManager.h"
 #include "VideoDisplay.h"
 #include "VideoOutputManager.h"
@@ -229,6 +233,13 @@ void InitMediaOutput(void) {
     Timers::INSTANCE.addPeriodicTimer("AudioCardPresence", 10000, []() {
         CheckAudioOutputCardPresence();
     });
+#endif
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+    if (DesktopAudioMixer::Enabled()) {
+        // FPP's own volume, which nothing but FPP remembers.
+        int vol = getSettingInt("volume", -1);
+        setVolume(vol < 0 ? 70 : vol);
+    }
 #endif
 #ifdef HAS_GSTREAMER
     GStreamerOutput::PreloadAsync();
@@ -476,6 +487,9 @@ int getVolume() {
 #ifdef PLATFORM_WINDOWS
     return WindowsGetVolume();
 #else
+    if (DesktopAudioMixer::Enabled()) {
+        return volume; // FPP's own, not the device's
+    }
     return MacOSGetVolume();
 #endif
 }
@@ -652,7 +666,11 @@ static void applyVolume(int vol) {
 #elif defined(PLATFORM_WINDOWS)
     WindowsSetVolume(vol);
 #else
-    MacOSSetVolume(vol);
+    if (DesktopAudioMixer::Enabled()) {
+        DesktopAudioMixer::Instance().SetGain(masterVolumeGain(vol));
+    } else {
+        MacOSSetVolume(vol);
+    }
 #endif
 
     std::unique_lock<std::mutex> lock(mediaOutputLock);
@@ -664,6 +682,11 @@ static void applyVolume(int vol) {
     // MacOSSetVolume() or WindowsSetVolume() set the output device's volume
     // above; the element too would attenuate twice.
     (void)usePipeWireBackend;
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+    if (mediaOutput && DesktopAudioMixer::Enabled()) {
+        mediaOutput->SetVolume(vol); // surround, which the mixer doesn't play
+    }
+#endif
 #else
     if (mediaOutput && !usePipeWireBackend)
         mediaOutput->SetVolume(vol);
@@ -1008,7 +1031,7 @@ void PrepareMediaOutput(const std::string& mediaFilename, const std::string& vid
     // the stream's timeline (AudioOutputStream::ContinueTimeline()).  What
     // can't be prepared after all, GStreamerOutput::Prepare() turns down.
     bool displayVideo = IsExtensionVideo(ext) && IsHDMIOut(vo);
-    bool streamed = isPipeWireBackend() && (IsExtensionAudio(ext) || IsExtensionVideo(ext));
+    bool streamed = AudioOutputStream::Available() && (IsExtensionAudio(ext) || IsExtensionVideo(ext));
     if (!displayVideo && !streamed) {
         return;
     }

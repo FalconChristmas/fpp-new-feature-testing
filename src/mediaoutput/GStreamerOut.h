@@ -72,6 +72,9 @@ public:
     /// it has no volume element to set -- before Start(), once its teardown
     /// (Stop() or Close()) has begun, and for media with no sound.
     bool TrySetVolume(int volume);
+    // FPP's volume, for sound that goes to a desktop device through a sink of
+    // its own (surround) and not through the mixer, which applies it; else 1.
+    double OwnSinkGain();
 
     /// Ask the output's owner to stop it, from a thread that doesn't own it
     /// (a command, or the slot manager stopping a playlist's background

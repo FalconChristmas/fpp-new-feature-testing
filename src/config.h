@@ -15,6 +15,8 @@ extern int MacOSGetVolume();
 // The AudioOutput setting on a desktop: a device by name, or DEFAULT_AUDIO_DEVICE.
 #define HAS_DESKTOP_AUDIO_DEVICES
 #define DEFAULT_AUDIO_DEVICE "--System Default--"
+// FPP mixes and plays its sound itself (DesktopAudioMixer), if the setting says so.
+#define HAS_DESKTOP_AUDIO_MIXER
 // The connected output devices: names, and what the GStreamer sink wants as
 // its device.
 extern std::vector<std::pair<std::string, std::string>> DesktopAudioDevices();

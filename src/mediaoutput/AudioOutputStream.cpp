@@ -14,6 +14,10 @@
 
 #include "AudioOutputStream.h"
 #include "PipeWireOutputStream.h"
+#include "config.h"
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+#include "DesktopOutputStream.h"
+#endif
 
 #include <gst/base/gstbasesink.h>
 
@@ -136,7 +140,11 @@ AudioOutputStream::AudioOutputStream(int slot) :
 }
 
 bool AudioOutputStream::Available() {
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+    return DesktopAudioMixer::Enabled();
+#else
     return PipeWireOutputStream::Available();
+#endif
 }
 
 AudioOutputStream* AudioOutputStream::ForSlot(int slot) {
@@ -145,7 +153,11 @@ AudioOutputStream* AudioOutputStream::ForSlot(int slot) {
     }
     std::unique_lock<std::mutex> lock(s_slotsLock);
     if (!s_slots[slot]) {
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+        s_slots[slot] = new DesktopOutputStream(slot);
+#else
         s_slots[slot] = new PipeWireOutputStream(slot);
+#endif
     }
     {
         std::unique_lock<std::mutex> wlock(s_workerLock);
@@ -262,6 +274,9 @@ void AudioOutputStream::ShutdownAll() {
             s->CloseLocked("fppd shutting down");
         }
     }
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+    DesktopAudioMixer::Instance().Shutdown();
+#endif
 }
 
 void AudioOutputStream::Acquire(const std::string& target) {

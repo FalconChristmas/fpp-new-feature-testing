@@ -30,8 +30,9 @@
 // through it, and everything about it that doesn't depend on what plays it:
 // feeds, the timeline tracks carry on, flushing, what is being heard, and the
 // speed a MultiSync remote steers its feed at.  A subclass opens the output,
-// takes the samples (Pull()) and holds the clock to the card; the only one so
-// far is PipeWireOutputStream, which the comments here describe.
+// takes the samples (Pull()) and holds the clock to the card:
+// PipeWireOutputStream, which the comments here describe, or
+// DesktopOutputStream on a desktop computer.
 class AudioOutputStream {
 public:
     // How long a stream stays open after its last track stops feeding it, and
@@ -40,7 +41,7 @@ public:
     static constexpr int LINGER_MS = 5000;
 
     // Whether sound plays through these streams here: PipeWire is the media
-    // backend.
+    // backend, or a desktop computer's own mixer is in use.
     static bool Available();
 
     // The slot's stream, or nullptr for a slot outside 1..MAX_SLOTS or when
