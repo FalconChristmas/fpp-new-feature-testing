@@ -86,6 +86,13 @@ public:
         return (int)(m_queue.size() + m_writing);
     }
 
+    bool gone() override {
+        std::lock_guard<std::mutex> l(m_lock);
+        DWORD errors = 0;
+        // only between writes: the port answers one call at a time
+        return m_failed || (m_queue.empty() && !m_writing && !ClearCommError(m_port, &errors, nullptr));
+    }
+
 private:
     // As much as a Linux tty buffers.
     static constexpr size_t CAPACITY = 4096;

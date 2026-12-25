@@ -14,9 +14,11 @@
 
 #include "fpp-json.h"
 
+#include <algorithm>
 #include <unistd.h>
 
 #include "../Warnings.h"
+#include "../common_mini.h"
 #include "../log.h"
 
 #include "Plugin.h"
@@ -109,8 +111,10 @@ int USBRelayOutput::Init(Json::Value config) {
                     c_reply);
         }
 
-        if (foundICS)
+        if (foundICS) {
             SerialWrite(m_fd, &c_open, 1);
+            m_icsStarted = true;
+        }
     } else if (m_subType == RELAY_DVC_CH340) {
         LogInfo(VB_CHANNELOUT, "Initializing CH340 USB Relay with %d channels\n", m_relayCount);
     }
@@ -131,10 +135,37 @@ int USBRelayOutput::Close(void) {
     return ChannelOutput::Close();
 }
 
+// Brings a board that came back to where Init() left it.  Returns false while an
+// ICStation board isn't ready for data: its sequence has waits in it, and this
+// runs on the thread that sends every output's frames.
+bool USBRelayOutput::Reconnected() {
+    int reopens = SerialReopenCount(m_fd);
+    uint64_t now = GetMonotonicTimeMS();
+    if (reopens != m_reopens) {
+        m_reopens = reopens;
+        std::fill(m_lastState.begin(), m_lastState.end(), -1);
+        if (m_icsStarted) {
+            m_startStep = 1;
+            m_nextStep = now + 1000;
+        }
+    }
+    if (m_startStep && now >= m_nextStep) {
+        unsigned char c = m_startStep == 1 ? 0x50 : 0x51;
+        SerialWrite(m_fd, &c, 1);
+        m_startStep = m_startStep == 1 ? 2 : 0;
+        m_nextStep = now + 500;
+    }
+    return m_startStep == 0;
+}
+
 int USBRelayOutput::SendData(unsigned char* channelData) {
     LogExcess(VB_CHANNELOUT, "USBRelayOutput::RawSendData(%p)\n", channelData);
 
     int len = 0;
+
+    if (!Reconnected()) {
+        return m_relayCount;
+    }
 
     if (m_subType == RELAY_DVC_CH340) {
         // CH340-specific logic: Send a 4-byte command for each relay to control its state.

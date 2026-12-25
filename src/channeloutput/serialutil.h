@@ -29,12 +29,23 @@ public:
     virtual bool waitDrained(int timeoutMs) = 0;
     // bytes taken by write() that have not gone out yet
     virtual int queued() { return 0; }
+    // true once the hardware behind the port has gone away
+    virtual bool gone() { return false; }
 };
 int SerialAttachBackend(SerialPortBackend* backend);
 
 int SerialOpen(const char* device, int baud, const char* mode, bool output = true);
 int SerialOpen(const char* device, int baud, const char* mode, bool output, bool configurePin, const char* desc);
 int SerialClose(int fd);
+// For an output port that is open: if its adapter is unplugged or drops off the
+// USB bus, a warning says so, the port is opened again, set up as before, when
+// the adapter is back, and the warning comes down.  fd stays valid throughout;
+// writes return -1 in between.  Until SerialClose().
+void SerialKeepOpen(int fd, const char* device, int baud, const char* mode, const char* desc);
+// How often SerialKeepOpen() has opened the port again.  For an output that
+// sends only changes: hardware powered by USB has forgotten what it was sent
+// before the count went up.
+int SerialReopenCount(int fd);
 // True when device (after resolving links) is the active kernel console.
 bool SerialIsConsole(const char* device);
 int SerialSendBreak(int fd, int duration);

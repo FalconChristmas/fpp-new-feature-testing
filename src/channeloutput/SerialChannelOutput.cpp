@@ -138,6 +138,7 @@ bool SerialChannelOutput::setupSerialPort(Json::Value& config, int baud, const c
         AddOutputConfigWarning(26, desc + ": could not open " + m_deviceName + ". Is the device connected?");
         return false;
     }
+    SerialKeepOpen(m_fd, m_deviceName.c_str(), baud, mode, desc.c_str());
     return true;
 }
 

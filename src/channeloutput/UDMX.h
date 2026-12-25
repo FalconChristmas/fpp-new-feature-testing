@@ -12,6 +12,7 @@
  */
 
 #include <string>
+#include <vector>
 #include "fpp-json-fwd.h"
 
 #include "ThreadedChannelOutput.h"
@@ -42,6 +43,18 @@ private:
     struct libusb_device_handle* m_handle{nullptr};
 
     bool isValidDevice(const struct libusb_device_descriptor* desc) const;
+
+    // The dongle was unplugged, or dropped off the bus.  Both run on the output
+    // thread, which has the handle to itself from Init() to Close().
+    void Disconnected(const char* why);
+    void Reconnect();
+    std::vector<std::string> ConnectedPaths() const;
+    std::string m_wanted;  // configured serial or path, empty for the first found
+    std::string m_path;    // of the dongle in use
+    std::string m_warning; // up while it is away
+    std::vector<std::string> m_others; // paths of those there when it went away
+    uint64_t m_nextTry = 0;
+    uint64_t m_lastGood = 0; // last transfer that worked on this handle
 
     void FindDevice(const std::string& wanted);
     std::string GetDevicePath(struct libusb_device* dev) const;

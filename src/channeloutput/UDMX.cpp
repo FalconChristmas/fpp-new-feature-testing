@@ -15,9 +15,11 @@
 
 #include <fcntl.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 
+#include "../Warnings.h"
 #include "../log.h"
 #include "../common_mini.h"
 
@@ -203,6 +205,7 @@ int UDMXOutput::Init(Json::Value config) {
     LogDebug(VB_CHANNELOUT, "UDMXOutput::Init()\n");
 
     std::string wantedDevice = config.get("device", "").asString();
+    m_wanted = wantedDevice;
     FindDevice(wantedDevice);
 
     if (nullptr == m_device) {
@@ -232,19 +235,89 @@ int UDMXOutput::Init(Json::Value config) {
         AddOutputConfigWarning(28, "USBDMX: Error Opening uDMX Device");
         return 0;
     }
+    m_path = GetDevicePath(m_device);
     return ThreadedChannelOutput::Init(config);
 }
 
 int UDMXOutput::Close(void) {
     LogDebug(VB_CHANNELOUT, "UDMXOutput::Close()\n");
 
-    if (nullptr != m_device && nullptr != m_handle) {
+    // first: the thread uses the handle, and may be replacing it
+    int ret = ThreadedChannelOutput::Close();
+
+    if (nullptr != m_handle) {
         libusb_close(m_handle);
+        m_handle = nullptr;
     }
+    if (!m_warning.empty()) {
+        WarningHolder::RemoveWarning(28, m_warning);
+        m_warning.clear();
+    }
+    return ret;
+}
 
+std::vector<std::string> UDMXOutput::ConnectedPaths() const {
+    std::vector<std::string> paths;
+    libusb_device** devices = nullptr;
+    ssize_t count = libusb_get_device_list(m_ctx, &devices);
+    for (ssize_t i = 0; i < count; i++) {
+        libusb_device_descriptor desc;
+        if (libusb_get_device_descriptor(devices[i], &desc) >= 0 && isValidDevice(&desc)) {
+            paths.push_back(GetDevicePath(devices[i]));
+        }
+    }
+    if (count >= 0) {
+        libusb_free_device_list(devices, 1);
+    }
+    return paths;
+}
+
+void UDMXOutput::Disconnected(const char* why) {
+    libusb_close(m_handle);
     m_handle = nullptr;
+    libusb_unref_device(m_device);
+    m_device = nullptr;
+    m_lastGood = 0;
+    m_nextTry = GetMonotonicTimeMS() + 1000;
+    m_others = ConnectedPaths();
+    if (m_warning.empty()) {
+        m_warning = "uDMX: the adapter at USB " + m_path + " is disconnected. It will be used again when it is back.";
+        WarningHolder::AddWarning(28, m_warning);
+        LogWarn(VB_CHANNELOUT, "%s (%s)\n", m_warning.c_str(), why);
+    }
+}
 
-    return ThreadedChannelOutput::Close();
+void UDMXOutput::Reconnect() {
+    uint64_t now = GetMonotonicTimeMS();
+    if (now < m_nextTry) {
+        return;
+    }
+    m_nextTry = now + 1000;
+    if (!m_wanted.empty()) {
+        FindDevice(m_wanted);
+    } else {
+        // The one that was in use, or one plugged in since, in case it was moved
+        // to another socket.  Not the first found, which can be another output's.
+        FindDevice(m_path);
+        for (auto& path : ConnectedPaths()) {
+            if (std::find(m_others.begin(), m_others.end(), path) == m_others.end()) {
+                FindDevice(path);
+            }
+        }
+    }
+    if (nullptr == m_device) {
+        return;
+    }
+    if (libusb_open(m_device, &m_handle) < 0 || nullptr == m_handle) {
+        m_handle = nullptr;
+        libusb_unref_device(m_device);
+        m_device = nullptr;
+        return;
+    }
+    m_path = GetDevicePath(m_device);
+    LogInfo(VB_CHANNELOUT, "uDMX: the adapter at USB %s is back\n", m_path.c_str());
+    WarningHolder::RemoveWarning(28, m_warning);
+    m_warning.clear();
 }
 
 int UDMXOutput::RawSendData(unsigned char* channelData) {
@@ -254,8 +327,11 @@ int UDMXOutput::RawSendData(unsigned char* channelData) {
     return m_channelCount;
 }
 void UDMXOutput::WaitTimedOut() {
+    if (nullptr == m_handle) {
+        Reconnect();
+    }
     if (nullptr != m_device && nullptr != m_handle) {
-        libusb_control_transfer(m_handle,
+        int ret = libusb_control_transfer(m_handle,
                                 (uint8_t)LIBUSB_REQUEST_TYPE_VENDOR |
                                     (uint8_t)LIBUSB_RECIPIENT_INTERFACE |
                                     (uint8_t)LIBUSB_ENDPOINT_OUT,
@@ -265,6 +341,17 @@ void UDMXOutput::WaitTimedOut() {
                                 (unsigned char*)(m_outputData + m_dataOffset),    /* Values to set */
                                 m_channelCount,                                    /* Size of values */
                                 500);                                              /* Timeout 500ms */
+        uint64_t now = GetMonotonicTimeMS();
+        if (ret >= 0) {
+            m_lastGood = now;
+        } else if (ret == LIBUSB_ERROR_NO_DEVICE) {
+            Disconnected("unplugged");
+        } else if (m_lastGood && now - m_lastGood > 5000) {
+            // The dongle's USB is done in firmware and misses a transfer now
+            // and then, so other errors count only once nothing has worked for
+            // a while, and never for one that reports errors from the start.
+            Disconnected(libusb_error_name(ret));
+        }
     }
 }
 

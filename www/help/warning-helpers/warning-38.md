@@ -1,6 +1,7 @@
 # Serial Output Port Error
-FPP could not open or configure a serial port used by a serial channel output (DMX, Renard, Pixelnet, etc.), so that output will not send data. The message names the device and problem:
+FPP could not open or configure a serial port used by a serial channel output (DMX, Renard, Pixelnet, etc.), or lost its adapter, so that output is not sending data. The message names the device and problem:
 
+- **… is disconnected** — the USB adapter dropped out while FPP was running. Plug it back in and FPP uses it again by itself, and this warning goes away. If it keeps happening, suspect the cable, a USB hub, or the power supply.
 - **invalid serial port mode** — the configured data/parity/stop setting is not valid.
 - **could not set exclusive mode** — another process is using the port.
 - **could not read/set port attributes or speed** — the adapter rejected the settings.

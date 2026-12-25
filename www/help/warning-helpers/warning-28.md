@@ -1,7 +1,8 @@
 # USB DMX Adapter Problem
-FPP could not start a USB DMX output. The message describes the specific problem:
+FPP could not start a USB DMX output, or lost its adapter. The message describes the specific problem:
 
 - **No UDMX Device Found / Error Opening USB Device** — the adapter is not plugged in, not detected, or another process is using it.
+- **… is disconnected** — the adapter stopped responding while FPP was running. Plug it back in and FPP uses it again by itself, and this warning goes away. If it keeps happening, suspect the cable, a USB hub, or the power supply.
 - **Unknown dongle type** — the configured adapter type does not match the connected hardware.
 - **Error Starting LibUSB** — FPP could not access USB on this system.
 - **Channel count … exceeds the DMX universe size of 512** — a single DMX output cannot exceed 512 channels.

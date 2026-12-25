@@ -51,4 +51,12 @@ private:
     // changing (4 bytes each), which also covers the bitstream path's 1 byte
     // per 8 relays.
     std::vector<unsigned char> m_outputBuffer;
+
+    // The board is powered by USB: one that was unplugged and came back has
+    // every relay off, and an ICStation board needs its start sequence again.
+    bool Reconnected();
+    bool m_icsStarted = false; // the ICStation start sequence was sent
+    int m_reopens = 0;
+    int m_startStep = 0; // of that sequence, 0 when it isn't running
+    uint64_t m_nextStep = 0;
 };
