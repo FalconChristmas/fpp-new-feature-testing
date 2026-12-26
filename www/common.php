@@ -3935,6 +3935,10 @@ function fppdBinaryValid()
     global $settings;
 
     $binDir = $settings['fppBinDir'];
+    if ($settings['Platform'] == "Windows") {
+        // One program, with everything in it
+        return @file_get_contents($binDir . '/fppd.exe', false, null, 0, 2) === "MZ";
+    }
     if (!is_executable($binDir . '/fppd')) {
         return false;
     }
