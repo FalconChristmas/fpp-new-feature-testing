@@ -47,6 +47,8 @@
 @property(strong) NSTextField* portField;
 @property(strong) NSButton* openBrowserBox;
 @property(strong) NSTextField* settingsNote;
+@property(strong) NSTextField* panelsLabel;
+@property(strong) NSButton* panelsButton;
 // A restart on another port: the port asked for, and the one FPP was on.
 @property(assign) int restartPort;
 @property(assign) int requestedPort;
@@ -480,9 +482,81 @@ static int portOf(NSString* url) {
     return l;
 }
 
+// ColorLight LED panels take raw Ethernet frames, which on macOS go through the
+// /dev/bpf devices.  Those are root's and are made anew at each start, so a job
+// of the system's gives them to this user then.  Only the owner changes: the
+// group is what Wireshark's own such job sets.
+static NSString* const PANELS_JOB = @"/Library/LaunchDaemons/org.falconchristmas.fpp.panels.plist";
+
+static BOOL panelsAllowed(void) {
+    return access("/dev/bpf0", R_OK | W_OK) == 0;
+}
+
+static NSString* panelsScript(BOOL allow) {
+    if (!allow) {
+        return [NSString stringWithFormat:@"launchctl bootout system '%@' 2>/dev/null; rm -f '%@'; chown root /dev/bpf*\n", PANELS_JOB, PANELS_JOB];
+    }
+    // Opening the last one makes the next: some for other programs too.
+    NSString* give = [NSString stringWithFormat:@"i=0; while [ $i -lt 32 ]; do (true < /dev/bpf$i) 2>/dev/null || true; i=$((i+1)); done; "
+                                                @"chown %u /dev/bpf*; chmod u+rw /dev/bpf*", getuid()];
+    NSData* plist = [NSPropertyListSerialization dataWithPropertyList:@{
+        @"Label" : PANELS_JOB.lastPathComponent.stringByDeletingPathExtension,
+        @"ProgramArguments" : @[ @"/bin/sh", @"-c", give ],
+        @"RunAtLoad" : @YES
+    }
+                                                               format:NSPropertyListXMLFormat_v1_0
+                                                              options:0
+                                                                error:nil];
+    return [NSString stringWithFormat:@"set -e\numask 022\nlaunchctl bootout system '%@' 2>/dev/null || true\nrm -f '%@'\n"
+                                      @"echo %@ | base64 -D > '%@'\nlaunchctl bootstrap system '%@'\n%@\n",
+                                      PANELS_JOB, PANELS_JOB, [plist base64EncodedStringWithOptions:0], PANELS_JOB, PANELS_JOB, give];
+}
+
+- (void)showPanels {
+    BOOL ours = [[NSFileManager defaultManager] fileExistsAtPath:PANELS_JOB];
+    BOOL allowed = panelsAllowed();
+    self.panelsButton.title = ours && allowed ? @"Stop Allowing ColorLight Panels" : @"Allow ColorLight Panels";
+    self.panelsButton.enabled = ours || !allowed;
+    self.panelsLabel.stringValue = !allowed
+        ? @"Lets FPP, and other programs you run, send to and listen on this Mac's network ports directly. Needs an administrator."
+        : ours ? @"FPP can send to ColorLight LED panels." : @"FPP can already send to ColorLight LED panels.";
+}
+
+- (void)changePanels:(id)sender {
+    BOOL allow = !([[NSFileManager defaultManager] fileExistsAtPath:PANELS_JOB] && panelsAllowed());
+    NSString* script = [[panelsScript(allow) dataUsingEncoding:NSUTF8StringEncoding] base64EncodedStringWithOptions:0];
+    NSTask* t = [[NSTask alloc] init];
+    t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/osascript"];
+    t.arguments = @[ @"-e", [NSString stringWithFormat:@"do shell script \"echo %@ | base64 -D | /bin/sh\" with prompt \"%@\" with administrator privileges",
+                                                       script, allow ? @"FPP wants to send to ColorLight LED panels." : @"FPP will no longer send to ColorLight LED panels."] ];
+    t.standardError = [NSPipe pipe];
+    t.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+    self.panelsButton.enabled = NO;
+    self.settingsNote.stringValue = @"";
+    t.terminationHandler = ^(NSTask* done) {
+        NSString* said = [[NSString alloc] initWithData:[((NSPipe*)done.standardError).fileHandleForReading readDataToEndOfFile]
+                                               encoding:NSUTF8StringEncoding];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showPanels];
+            // -128: Cancel in the password dialog
+            if (done.terminationStatus != 0 && ![said containsString:@"-128"]) {
+                self.settingsNote.stringValue = @"macOS would not change that.";
+                NSLog(@"ColorLight permission: %@", said);
+            } else if (done.terminationStatus == 0 && allow) {
+                self.panelsLabel.stringValue = @"Allowed. Restart FPPD (in FPP's web page) to start sending to the panels.";
+            }
+        });
+    };
+    NSError* error = nil;
+    if (![t launchAndReturnError:&error]) {
+        [self showPanels];
+        self.settingsNote.stringValue = error.localizedDescription;
+    }
+}
+
 - (void)showSettings:(id)sender {
     if (!self.settings) {
-        NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 440, 306)
+        NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 440, 370)
                                                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
                                                     backing:NSBackingStoreBuffered
                                                       defer:NO];
@@ -491,9 +565,9 @@ static int portOf(NSString* url) {
         NSView* v = w.contentView;
 
         NSTextField* portLabel = [NSTextField labelWithString:@"Web UI port:"];
-        portLabel.frame = NSMakeRect(20, 262, 100, 20);
+        portLabel.frame = NSMakeRect(20, 326, 100, 20);
         [v addSubview:portLabel];
-        self.portField = [[NSTextField alloc] initWithFrame:NSMakeRect(124, 260, 80, 24)];
+        self.portField = [[NSTextField alloc] initWithFrame:NSMakeRect(124, 324, 80, 24)];
         NSNumberFormatter* f = [[NSNumberFormatter alloc] init];
         f.allowsFloats = NO;
         f.minimum = @1;
@@ -505,24 +579,30 @@ static int portOf(NSString* url) {
         [v addSubview:self.portField];
         [v addSubview:[self label:@"80 is the usual port. If another web server on this Mac (such as macOS's own Apache) "
                                   @"has it, pick another, such as 8080; other players and your browser then reach FPP there."
-                            frame:NSMakeRect(20, 202, 400, 52)]];
+                            frame:NSMakeRect(20, 266, 400, 52)]];
 
         self.openBrowserBox = [NSButton checkboxWithTitle:@"Open FPP in the browser when it starts" target:nil action:nil];
-        self.openBrowserBox.frame = NSMakeRect(18, 174, 400, 20);
+        self.openBrowserBox.frame = NSMakeRect(18, 238, 400, 20);
         [v addSubview:self.openBrowserBox];
 
         self.loginBox = [NSButton checkboxWithTitle:@"Start FPP when I log in to this Mac" target:nil action:nil];
-        self.loginBox.frame = NSMakeRect(18, 150, 400, 20);
+        self.loginBox.frame = NSMakeRect(18, 214, 400, 20);
         if (@available(macOS 13.0, *)) {
             [v addSubview:self.loginBox];
         }
 
         self.remoteBox = [NSButton checkboxWithTitle:@"Let other computers and phones use this FPP" target:nil action:nil];
-        self.remoteBox.frame = NSMakeRect(18, 126, 400, 20);
+        self.remoteBox.frame = NSMakeRect(18, 190, 400, 20);
         [v addSubview:self.remoteBox];
-        [v addSubview:[self label:@"Needed for FPP Connect and for other players. Anyone on your network can then control it, "
-                                  @"unless you set a UI password in FPP's settings."
-                            frame:NSMakeRect(38, 88, 382, 34)]];
+        [v addSubview:[self label:@"Needed for FPP Connect and other players. Anyone on your "
+                                  @"network can control it unless FPP has a UI password."
+                            frame:NSMakeRect(38, 152, 382, 34)]];
+
+        self.panelsButton = [NSButton buttonWithTitle:@"" target:self action:@selector(changePanels:)];
+        self.panelsButton.frame = NSMakeRect(14, 112, 240, 32);
+        [v addSubview:self.panelsButton];
+        self.panelsLabel = [self label:@"" frame:NSMakeRect(20, 78, 400, 34)];
+        [v addSubview:self.panelsLabel];
 
         self.settingsNote = [self label:@"" frame:NSMakeRect(20, 44, 400, 30)];
         self.settingsNote.textColor = [NSColor systemRedColor];
@@ -547,6 +627,7 @@ static int portOf(NSString* url) {
     if (@available(macOS 13.0, *)) {
         self.loginBox.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
     }
+    [self showPanels];
     [NSApp activateIgnoringOtherApps:YES];
     [self.settings makeKeyAndOrderFront:nil];
     [self.settings makeFirstResponder:self.portField];

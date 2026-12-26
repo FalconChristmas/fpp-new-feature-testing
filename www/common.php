@@ -4629,6 +4629,55 @@ function network_list_interfaces_array()
 }
 
 /**
+ * The ports ColorLight panels can be sent to on a computer: name => the highest
+ * speed in Mbps, or null where that isn't known.  Also the ones with no cable
+ * or address, as a port with panels on it needs neither while it is set up.
+ */
+function DesktopPanelPorts()
+{
+    global $settings;
+    $ports = array();
+    if ($settings['Platform'] == "MacOS") {
+        foreach (network_list_interfaces_array() as $name) {
+            $lines = array();
+            exec('/sbin/ifconfig -m ' . escapeshellarg($name) . ' 2>/dev/null', $lines);
+            $speed = null;
+            foreach ($lines as $line) {
+                if (preg_match('/^\s*media:? (\d+)(G?)base/i', $line, $m)) {
+                    $speed = max($speed, $m[1] * ($m[2] ? 1000 : 1));
+                }
+            }
+            $ports[$name] = $speed;
+        }
+        return $ports;
+    }
+    foreach (@net_get_interfaces() ?: array() as $guid => $info) {
+        $name = FPPWindowsInterfaceName($guid, $info);
+        if (!preg_match('/loopback|bluetooth|^Local Area Connection\*/i', $name)) {
+            $ports[$name] = null;
+        }
+    }
+    return $ports;
+}
+
+/**
+ * What a computer still lacks to send to ColorLight panels: "npcap" (the driver
+ * Windows needs for it), "bpf" (macOS' permission), or "" when it has it all.
+ */
+function DesktopPanelsNeed()
+{
+    global $settings;
+    if ($settings['Platform'] == "Windows") {
+        $windows = getenv('SystemRoot') ?: 'C:\\Windows';
+        return file_exists($windows . '\\System32\\Npcap\\wpcap.dll') ? "" : "npcap";
+    }
+    if ($settings['Platform'] == "MacOS") {
+        return is_readable('/dev/bpf0') && is_writable('/dev/bpf0') ? "" : "bpf";
+    }
+    return "";
+}
+
+/**
  * net_get_interfaces(), under the names the rest of FPP uses.  On Windows PHP
  * lists adapters by GUID, with the unplugged ones and loopback among them.
  */

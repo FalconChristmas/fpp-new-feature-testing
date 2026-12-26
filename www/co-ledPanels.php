@@ -1896,6 +1896,13 @@
     function PopulateEthernetInterfaces()
     {
         global $SUDO;
+        if (PlatformIsDesktopOS()) {
+            foreach (DesktopPanelPorts() as $iface => $speed) {
+                $name = htmlspecialchars($iface, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+                echo "<option value='$name'>$name" . ($speed ? " ({$speed}Mbps)" : "") . "</option>";
+            }
+            return;
+        }
         $interfaces = network_list_interfaces_array();
         foreach ($interfaces as $iface) {
             $iface = preg_replace("/:$/", "", $iface);
@@ -3712,6 +3719,33 @@
             <strong>Warning!</strong> You have unsaved changes. Please save your changes before leaving this page.
         </div>
     </div>
+    <? $panelsNeed = DesktopPanelsNeed();
+    if ($panelsNeed == "npcap") { ?>
+        <div class="alert alert-warning" id="npcapNeeded">
+            <h5><i class="fas fa-triangle-exclamation"></i> ColorLight panels need Npcap</h5>
+            <p>Windows doesn't let programs send to a ColorLight receiver card by themselves. Npcap is the free
+                driver that makes it possible. Install it on the computer FPP runs on:</p>
+            <ol>
+                <li>Go to <a href="https://npcap.com/#download" target="_blank" rel="noopener">npcap.com</a> and
+                    download the <b>Npcap installer</b> (not the SDK).</li>
+                <li>Run it, and allow the changes when Windows asks.</li>
+                <li>Leave <b>Restrict Npcap driver's access to Administrators only</b> unticked. FPP doesn't run as
+                    an administrator, so it couldn't use Npcap. The other options can stay as they are.</li>
+                <li>Restart FPPD, then reload this page. This notice is gone once Npcap is found.</li>
+            </ol>
+        </div>
+    <? } else if ($panelsNeed == "bpf") { ?>
+        <div class="alert alert-warning" id="bpfNeeded">
+            <h5><i class="fas fa-triangle-exclamation"></i> ColorLight panels need your permission</h5>
+            <p>macOS doesn't let programs send to a ColorLight receiver card until an administrator allows it. On the
+                Mac FPP runs on:</p>
+            <ol>
+                <li>Click the FPP icon in the menu bar and choose <b>Settings</b>.</li>
+                <li>Click <b>Allow ColorLight Panels</b> and enter an administrator's name and password.</li>
+                <li>Restart FPPD, then reload this page.</li>
+            </ol>
+        </div>
+    <? } ?>
     <!-- LED Panel Matrix Tabs --->
     <ul class="nav nav-tabs" id="panelTabs" role="tablist">
         <li class="nav-item" style="display: none;" id="matrixPanelTab1"><a class="nav-link active" href="#panelMatrix1"

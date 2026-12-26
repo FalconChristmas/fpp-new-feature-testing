@@ -1,5 +1,8 @@
 
 OBJECTS_fpp_co_matrix_ColorLight5a75_so += channeloutput/ColorLight-5a-75.o
+ifeq '$(ARCH)' 'OSX'
+OBJECTS_fpp_co_matrix_ColorLight5a75_so += channeloutput/RawEthernet.o
+endif
 LIBS_fpp_co_matrix_ColorLight5a75_so += -L. -lfpp -ljsoncpp
 
 TARGETS += libfpp-co-matrix-ColorLight5a75.$(SHLIB_EXT)

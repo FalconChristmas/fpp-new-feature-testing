@@ -70,6 +70,13 @@
 
 <p><b>Note:</b> vendor receiving-card files (NovaStar <code>.rcfgx</code>, ColorLight <code>.rcvbp</code>, Linsn <code>.RCG</code>) cannot be used here. Those files identify the driver chip and scan settings but do not contain the register values themselves — the receiving card holds its own table for each chip, the same way FPP does.</p>
 
+<p><b>ColorLight on Windows and macOS</b> (LED Panels) &mdash; A ColorLight receiver card is not reached over the ordinary network, so the computer has to let FPP use its network port directly. Until it does, the LED Panels tab shows what to do:</p>
+<ul>
+    <li><b>Windows</b> &mdash; Install the free Npcap driver from npcap.com, with <b>Restrict Npcap driver's access to Administrators only</b> left unticked.</li>
+    <li><b>macOS</b> &mdash; Choose <b>Settings</b> in FPP's menu bar menu and click <b>Allow ColorLight Panels</b>. The same button takes the permission away again.</li>
+</ul>
+<p>Restart FPPD afterwards. Connect the receiver card to a gigabit port of its own, not through the port your home network is on: everything on that network would get the panels' data too.</p>
+
 <p><b>Panel Addressing Type</b> (LED Panels) — How the panel selects which of its rows is lit. Most panels decode a row number from their A–E address lines, which is <b>Standard</b>. The others are for panels built differently:</p>
 <ul>
     <li><b>Direct Row Select</b> — Each address line enables one row on its own, instead of the lines together forming a row number.</li>

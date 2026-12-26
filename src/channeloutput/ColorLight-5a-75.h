@@ -11,11 +11,14 @@
  * included LICENSE.GPL file.
  */
 
-#include <arpa/inet.h>
 #include "fpp-json-fwd.h"
+#include "../SysSocket.h"
+#ifndef PLATFORM_WINDOWS
+#include <arpa/inet.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <sys/uio.h>
+#endif
 #include <string>
 #include <vector>
 
@@ -23,6 +26,7 @@
 #include "ColorOrder.h"
 #include "Matrix.h"
 #include "PanelMatrix.h"
+#include "RawEthernet.h"
 
 #define CL_MAX_PIXL_PER_PACKET 497
 #define CL_MAX_CHAN_PER_PACKET (CL_MAX_PIXL_PER_PACKET * 3)
@@ -83,6 +87,7 @@ private:
     void BuildRemap(void);
     void SetHostMACs(void* data);
     int SendMessagesHelper(struct mmsghdr* msgs, int cnt);
+    bool RowsGone(void);
     bool SendMessages(std::vector<struct mmsghdr>& msgsToSend);
     bool FrameFits(void);
     void NoteDroppedFrame(void);
@@ -153,11 +158,13 @@ private:
     std::vector<struct mmsghdr> m_msgs;
     std::vector<struct iovec> m_iovecs;
 
-    struct ifreq m_if_idx;
-    struct ifreq m_if_mac;
-    struct ether_header* m_eh;
-
     std::string m_autoCreatedModelName;
 
+#ifdef __linux__
+    struct ifreq m_if_idx;
     struct sockaddr_ll m_sock_addr;
+#else
+    std::unique_ptr<RawEthernet> m_eth;
+    size_t m_frameBytes = 0; // of the rows of one frame
+#endif
 };

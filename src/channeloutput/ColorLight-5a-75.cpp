@@ -164,16 +164,17 @@
 #include <linux/if_packet.h>
 #include <linux/sockios.h>
 #include <netinet/ether.h>
-#elif defined(PLATFORM_OSX)
-#include <net/bpf.h>
 #endif
 
 #include "../SysSocket.h"
+#ifndef PLATFORM_WINDOWS
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <net/if.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#endif
+#include <algorithm>
 #include <cmath>
 #include <errno.h>
 #include <fstream>
@@ -194,45 +195,24 @@
 
 static constexpr const char* CL_DROPPED_FRAMES_WARNING = "ColorLight: The network is not keeping up, frames are being dropped";
 
-#ifdef PLATFORM_OSX
-int bindBPFSocket(const std::string iface) {
-    char buf[11] = { 0 };
-    int i = 0;
-    int m_fd = -1;
-    for (int i = 0; i < 255; i++) {
-        snprintf(buf, sizeof(buf), "/dev/bpf%i", i);
-        m_fd = open(buf, O_RDWR);
-        if (m_fd != -1) {
-            break;
-        }
-    }
-    if (m_fd == -1) {
-        LogErr(VB_CHANNELOUT, "Error opening bpf file: %s\n", FPPstrerror(errno));
-        return -1;
-    }
-
-    struct ifreq bound_if;
-    memset(&bound_if, 0, sizeof(bound_if));
-    // ifr_name is IFNAMSIZ bytes; callers pass the validated m_ifName, but
-    // guard the copy itself so a future caller cannot reintroduce the overflow.
-    if (iface.size() >= sizeof(bound_if.ifr_name)) {
-        LogErr(VB_CHANNELOUT, "Interface name too long for bind (max %d chars): %s\n",
-               IFNAMSIZ - 1, iface.c_str());
-        close(m_fd);
-        return -1;
-    }
-    strcpy(bound_if.ifr_name, iface.c_str());
-    // ioctl() fails with -1; the old "> 0" never saw a failed bind, and the
-    // output then wrote to an unbound device that sends nothing.
-    if (ioctl(m_fd, BIOCSETIF, &bound_if) < 0) {
-        LogErr(VB_CHANNELOUT, "Cannot bind bpf device to physical device %s: %s\n", iface.c_str(), FPPstrerror(errno));
-        close(m_fd);
-        return -1;
-    }
-    int yes = 1;
-    ioctl(m_fd, BIOCSHDRCMPLT, &yes);
-    return m_fd;
+// Whether the port has link, and its speed in Mbps (0 if it isn't known).
+#ifdef __linux__
+static bool PortHasLink(const std::string& ifName) {
+    std::string state = GetFileContents("/sys/class/net/" + ifName + "/operstate");
+    TrimWhiteSpace(state);
+    return state == "up";
 }
+static int PortSpeed(const std::string& ifName) {
+    int speed = 0;
+    std::ifstream in("/sys/class/net/" + ifName + "/speed");
+    if (in.is_open()) {
+        in >> speed;
+    }
+    return speed;
+}
+#else
+static bool PortHasLink(const std::string& ifName) { return RawEthernet::HasLink(ifName); }
+static int PortSpeed(const std::string& ifName) { return RawEthernet::LinkSpeed(ifName); }
 #endif
 
 class ColorLight5a75Plugin : public FPPPlugins::Plugin, public FPPPlugins::ChannelOutputPlugin {
@@ -436,17 +416,6 @@ int ColorLight5a75Output::Init(Json::Value config) {
 
     m_rowSize = m_longestChain * m_panelWidth * 3;
 
-#ifdef __linux__
-
-    // Check if interface is up
-    std::ifstream ifstate_src("/sys/class/net/" + m_ifName + "/operstate");
-    std::string ifstate;
-
-    if (ifstate_src.is_open()) {
-        ifstate_src >> ifstate; // pipe file's content into stream
-        ifstate_src.close();
-    }
-
     m_highestFirmwareVersion = getSettingInt("ColorlightFirmwareVersion");
     m_syncGapUS = std::clamp(getSettingInt("ColorlightSyncGapUS", 500), 0, 20000);
     m_colorlightDisable = true;
@@ -460,7 +429,7 @@ int ColorLight5a75Output::Init(Json::Value config) {
     }
 
     std::string linkWarning = "ColorLight: Configured interface " + m_ifName + " does not have link";
-    if (ifstate != "up") {
+    if (!PortHasLink(m_ifName)) {
         LogErr(VB_CHANNELOUT, "Error ColorLight: Configured interface %s does not have link\n", m_ifName.c_str());
         if (m_colorlightDisable) {
             AddOutputConfigWarning(7, linkWarning + " (output disabled until the output is re-saved or fppd restarts)");
@@ -471,9 +440,7 @@ int ColorLight5a75Output::Init(Json::Value config) {
         // (safe after the .so unloads only because fppd exits via _exit())
         Timers::INSTANCE.addTimer("ColorLightLinkRetry-" + m_ifName, GetTimeMS() + 10000,
                                   [ifName = m_ifName, linkWarning]() {
-                                      std::string state = GetFileContents("/sys/class/net/" + ifName + "/operstate");
-                                      TrimWhiteSpace(state);
-                                      if (state == "up") {
+                                      if (PortHasLink(ifName)) {
                                           LogInfo(VB_CHANNELOUT, "ColorLight: Interface %s now has link\n", ifName.c_str());
                                           WarningHolder::RemoveWarning(7, linkWarning);
                                       } else {
@@ -485,13 +452,7 @@ int ColorLight5a75Output::Init(Json::Value config) {
     }
 
     // Check interface is 1000Mbps capable and display error if not
-    ifspeed = 0;
-    std::ifstream ifspeed_src("/sys/class/net/" + m_ifName + "/speed");
-
-    if (ifspeed_src.is_open()) { // always check whether the file is open
-        ifspeed_src >> ifspeed;  // pipe file's content into stream
-        ifspeed_src.close();
-    }
+    ifspeed = PortSpeed(m_ifName);
 
     if (ifspeed > 0 && ifspeed < 1000) {
         LogErr(VB_CHANNELOUT, "Error ColorLight: Configured interface %s is not 1000Mbps Capable\n", m_ifName.c_str());
@@ -503,6 +464,7 @@ int ColorLight5a75Output::Init(Json::Value config) {
         WarningHolder::RemoveWarning(8, "ColorLight: Configured interface " + m_ifName + " is not 1000Mbps Capable");
     }
 
+#ifdef __linux__
     // Open our raw socket
     if ((m_fd = OpenSocket(AF_PACKET, SOCK_RAW, IPPROTO_RAW)) == -1) {
         LogErr(VB_CHANNELOUT, "Error creating raw socket: %s\n", FPPstrerror(errno));
@@ -531,6 +493,17 @@ int ColorLight5a75Output::Init(Json::Value config) {
         return 0;
     }
 
+#else
+    std::string why;
+    m_eth = RawEthernet::Open(m_ifName, &why);
+    if (!m_eth) {
+        // Comes down with the next output config load (AddOutputConfigWarning).
+        LogErr(VB_CHANNELOUT, "ColorLight: Can't send on %s: %s\n", m_ifName.c_str(), why.c_str());
+        AddOutputConfigWarning(UNKNOWN_WARNING_ID, "ColorLight: Can't send on " + m_ifName + ": " + why);
+        return 0;
+    }
+#endif
+
     // 0 is auto-detect, else use the value loaded from the ColorlightFirmwareVersion setting
     if (!m_highestFirmwareVersion) {
         // Query the receivers to find out what firmware vesion is installed.
@@ -540,16 +513,6 @@ int ColorLight5a75Output::Init(Json::Value config) {
             return 0;
         }
     }
-
-#else
-    m_fd = bindBPFSocket(m_ifName);
-    if (m_fd < 0) {
-        // Comes down with the next output config load (AddOutputConfigWarning).
-        AddOutputConfigWarning(UNKNOWN_WARNING_ID, "ColorLight: could not send on " + m_ifName +
-                                                       ": opening and binding a /dev/bpf device needs read/write access to /dev/bpf*");
-        return 0;
-    }
-#endif
 
     unsigned int byteCount = 0;
     unsigned int p = 0;
@@ -740,6 +703,9 @@ int ColorLight5a75Output::Init(Json::Value config) {
             rowBits += msg.msg_hdr.msg_iov[i].iov_len * 8;
         rowBits += 24 * 8;
     }
+#ifndef __linux__
+    m_frameBytes = rowBits / 8;
+#endif
     m_rowsWireUS = rowBits / (ifspeed > 0 ? ifspeed : 1000);
 
 #ifdef __linux__
@@ -911,8 +877,11 @@ bool ColorLight5a75Output::FrameFits() {
     int queued = 0;
     if (m_sendBufferSize && ioctl(m_fd, SIOCOUTQ, &queued) == 0)
         return queued + m_frameCharge <= m_sendBufferSize;
-#endif
     return true;
+#else
+    // Room for two, as above: one may wait behind another.
+    return m_eth->Waiting() <= m_frameBytes;
+#endif
 }
 
 /*
@@ -998,22 +967,20 @@ void ColorLight5a75Output::BuildRemap(void) {
 }
 
 int ColorLight5a75Output::SendMessagesHelper(struct mmsghdr* msgs, int msgCount) {
-#ifdef PLATFORM_OSX
-    char buf[1500];
-    for (int m = 0; m < msgCount; m++) {
-        int cur = 0;
-        for (int io = 0; io < msgs[m].msg_hdr.msg_iovlen; io++) {
-            memcpy(&buf[cur], msgs[m].msg_hdr.msg_iov[io].iov_base, msgs[m].msg_hdr.msg_iov[io].iov_len);
-            cur += msgs[m].msg_hdr.msg_iov[io].iov_len;
-        }
-        int bytes_sent = write(m_fd, buf, cur);
-        if (bytes_sent != cur) {
-            return m;
-        }
-    }
-    return msgCount;
-#else
+#ifdef __linux__
     return sendmmsg(m_fd, msgs, msgCount, MSG_DONTWAIT);
+#else
+    return m_eth->Queue(msgs, msgCount) ? msgCount : -1;
+#endif
+}
+
+// Whether the rows PrepData() queued have left.
+bool ColorLight5a75Output::RowsGone() {
+#ifdef __linux__
+    int queued = 0;
+    return ioctl(m_fd, SIOCOUTQ, &queued) != 0 || queued <= 0;
+#else
+    return m_eth->Waiting() == 0;
 #endif
 }
 
@@ -1037,14 +1004,11 @@ int ColorLight5a75Output::SendData(unsigned char* channelData) {
         long long now = GetMonotonicTimeMicros();
         const long long limit = m_rowsSentTime + 20000;
         bool drainSeen = false;
-        int queued = 0;
-#ifdef __linux__
-        while (now < limit && ioctl(m_fd, SIOCOUTQ, &queued) == 0 && queued > 0) {
+        while (now < limit && !RowsGone()) {
             drainSeen = true;
             std::this_thread::sleep_for(std::chrono::microseconds(50));
             now = GetMonotonicTimeMicros();
         }
-#endif
         // Already empty: the rows left no later than now, nor than their
         // estimated wire time after they were queued.
         long long rowsOut = drainSeen ? now : std::min(now, m_rowsSentTime + m_rowsWireUS);
@@ -1080,32 +1044,15 @@ void ColorLight5a75Output::DumpConfig(void) {
  *
  */
 void ColorLight5a75Output::SetHostMACs(void* ptr) {
-    struct ether_header* eh = (struct ether_header*)ptr;
-
-    // Set the source MAC address
-    eh->ether_shost[0] = 0x22;
-    eh->ether_shost[1] = 0x22;
-    eh->ether_shost[2] = 0x33;
-    eh->ether_shost[3] = 0x44;
-    eh->ether_shost[4] = 0x55;
-    eh->ether_shost[5] = 0x66;
-
-    // Set the dest MAC address
-    eh->ether_dhost[0] = 0x11;
-    eh->ether_dhost[1] = 0x22;
-    eh->ether_dhost[2] = 0x33;
-    eh->ether_dhost[3] = 0x44;
-    eh->ether_dhost[4] = 0x55;
-    eh->ether_dhost[5] = 0x66;
+    // Destination, then source
+    static const unsigned char macs[12] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x22, 0x22, 0x33, 0x44, 0x55, 0x66 };
+    memcpy(ptr, macs, sizeof(macs));
 }
 
 /*
  *
  */
 void ColorLight5a75Output::GetReceiverInfo() {
-    int sockfd;
-    int sockopt;
-    struct ifreq ifopts;
     struct mmsghdr msgs[1];
     struct iovec iovecs[1];
 
@@ -1125,6 +1072,10 @@ void ColorLight5a75Output::GetReceiverInfo() {
     msgs[0].msg_hdr.msg_iovlen = 1;
 
 #ifdef __linux__
+    int sockfd;
+    int sockopt;
+    struct ifreq ifopts;
+
     // Setup socket to receive response(s)
     if ((sockfd = OpenSocket(PF_PACKET, SOCK_RAW, htons(0x0805))) == -1) {
         LogErr(VB_CHANNELOUT, "Unable to open receive socket\n");
@@ -1158,11 +1109,21 @@ void ColorLight5a75Output::GetReceiverInfo() {
         close(sockfd);
         return;
     }
+    auto discover = [&]() { sendmmsg(m_fd, msgs, 1, MSG_DONTWAIT); };
+    auto receive = [&](unsigned char* buf) -> int { return recvfrom(sockfd, buf, CL_RESP_PACKET_SIZE, 0, NULL, NULL); };
 #else
-    sockfd = bindBPFSocket(m_ifName);
-    if (sockfd < 0) {
-        return;
-    }
+    auto discover = [&]() {
+        for (int i = 0; i < 100 && m_eth->Waiting(); i++) {
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+        m_eth->Queue(msgs, 1);
+    };
+    // Other traffic on the port doesn't make the wait longer.
+    long long until = 0;
+    auto receive = [&](unsigned char* buf) -> int {
+        const long long left = until - GetMonotonicTimeMS();
+        return left > 0 ? m_eth->Receive(buf, CL_RESP_PACKET_SIZE, left) : 0;
+    };
 #endif
 
     LogInfo(VB_CHANNELOUT, "Searching for ColorLight receivers\n");
@@ -1180,14 +1141,17 @@ void ColorLight5a75Output::GetReceiverInfo() {
     while (tryNextReceiver && r < 32) {
         foundReceiver = false;
         discoverBuffer[16] = r;
-        sendmmsg(m_fd, msgs, 1, MSG_DONTWAIT);
+        discover();
         if (retryCount == 0) {
-            sendmmsg(m_fd, msgs, 1, MSG_DONTWAIT);
-            sendmmsg(m_fd, msgs, 1, MSG_DONTWAIT);
+            discover();
+            discover();
         }
+#ifndef __linux__
+        until = GetMonotonicTimeMS() + 300;
+#endif
 
         // Should only get one packet from a receiver, but consume all just in case
-        while ((recvBytes = recvfrom(sockfd, receiveBuffer, CL_RESP_PACKET_SIZE, 0, NULL, NULL)) > 0) {
+        while ((recvBytes = receive(receiveBuffer)) > 0) {
             if (recvBytes > 1000) {
                 // Shouldn't be receiving anything, but ignore anything other than receiver replies
                 if ((receiveBuffer[6] != 0x11) ||
@@ -1252,5 +1216,7 @@ void ColorLight5a75Output::GetReceiverInfo() {
         LogWarn(VB_CHANNELOUT, "WARNING: %s\n", warning.c_str());
     }
 
+#ifdef __linux__
     close(sockfd);
+#endif
 }
