@@ -9,7 +9,7 @@
     include 'common/menuHead.inc';
     ?>
 
-    <title><? echo $pageTitle; ?> - PipeWire Audio Output Groups</title>
+    <title><? echo $pageTitle; ?> - <?= PlatformIsDesktopOS() ? 'Audio Output Groups' : 'PipeWire Audio Output Groups' ?></title>
 
     <?php $modalMode = isset($_GET['modal']) && $_GET['modal'] == '1'; ?>
 
@@ -369,7 +369,7 @@
             include 'menu.inc';
             ?>
             <div class="mainContainer">
-                <h1 class="title">PipeWire Audio Output Groups</h1>
+                <h1 class="title"><?= PlatformIsDesktopOS() ? 'Audio Output Groups' : 'PipeWire Audio Output Groups' ?></h1>
                 <div class="pageContent">
                 <?php } ?>
 
@@ -381,7 +381,19 @@
                     'pipewire' => 'Advanced (Full PipeWire)'
                 );
                 $mbDisplay = isset($mediaBackendLabel[$mediaBackend]) ? $mediaBackendLabel[$mediaBackend] : ucfirst($mediaBackend);
-                if ($mediaBackend !== 'pipewire') {
+                // On macOS and Windows fppd's own mixer plays the groups, without PipeWire.
+                $desktopAudio = PlatformIsDesktopOS();
+                if ($desktopAudio && ($settings['DesktopAudioMixer'] ?? '0') != '1') {
+                    ?>
+                    <div class="alsa-warning">
+                        <i class="fas fa-exclamation-triangle fa-2x" style="color: var(--bs-warning, #ffc107);"></i>
+                        <h4>FPP Audio Mixer Required</h4>
+                        <p>Turn on FPP Audio Mixer in <a href="settings.php?tab=Audio%2FVideo">FPP Settings
+                                &rarr;
+                                Audio/Video</a>,
+                            then return here to configure audio groups.</p>
+                    </div>
+                <?php } elseif (!$desktopAudio && $mediaBackend !== 'pipewire') {
                     ?>
                     <div class="alsa-warning">
                         <i class="fas fa-exclamation-triangle fa-2x" style="color: var(--bs-warning, #ffc107);"></i>
@@ -397,16 +409,18 @@
 
                     <div id="pipewireStatus" class="toolbar">
                         <div class="toolbar-left">
-                            <span id="pwStatus"><span class="status-indicator status-unknown"></span> Checking PipeWire
-                                status...</span>
+                            <span id="pwStatus"><span class="status-indicator status-unknown"></span> Checking
+                                <?= $desktopAudio ? 'audio' : 'PipeWire' ?> status...</span>
                         </div>
                         <div class="toolbar-right">
                             <button class="buttons btn-outline-success waitsForLoad" disabled onclick="AddGroup()">
                                 <i class="fas fa-plus"></i> Add Group
                             </button>
+                            <?php if (!$desktopAudio) { ?>
                             <button class="buttons waitsForLoad" disabled onclick="SaveGroups()">
                                 <i class="fas fa-save"></i> Save
                             </button>
+                            <?php } ?>
                             <button class="buttons btn-outline-primary waitsForLoad" disabled onclick="ApplyGroups()">
                                 <i class="fas fa-sync"></i> Save &amp; Apply
                             </button>
@@ -419,9 +433,14 @@
                         <div class="no-groups-msg" id="noGroupsMsg">
                             <i class="fas fa-layer-group"></i>
                             <h4>No Audio Groups Configured</h4>
-                            <p>Create audio output groups to combine multiple sound cards into virtual sinks.<br>
-                                Each group becomes an independent audio output that can be targeted by different streams.
-                            </p>
+                            <?php if ($desktopAudio) { ?>
+                                <p>Create an audio output group to play on several sound cards at once.<br>
+                                    With no groups, FPP plays on the Audio Output Device.</p>
+                            <?php } else { ?>
+                                <p>Create audio output groups to combine multiple sound cards into virtual sinks.<br>
+                                    Each group becomes an independent audio output that can be targeted by different streams.
+                                </p>
+                            <?php } ?>
                             <button class="buttons btn-outline-success waitsForLoad" disabled onclick="AddGroup()">
                                 <i class="fas fa-plus"></i> Create First Group
                             </button>
@@ -431,9 +450,11 @@
                     <div id="bottomToolbar" class="toolbar" style="display:none; margin-top:1rem;">
                         <div class="toolbar-left"></div>
                         <div class="toolbar-right">
+                            <?php if (!$desktopAudio) { ?>
                             <button class="buttons waitsForLoad" disabled onclick="SaveGroups()">
                                 <i class="fas fa-save"></i> Save
                             </button>
+                            <?php } ?>
                             <button class="buttons btn-outline-primary waitsForLoad" disabled onclick="ApplyGroups()">
                                 <i class="fas fa-sync"></i> Save &amp; Apply
                             </button>
@@ -467,6 +488,9 @@
     <?php } ?>
 
     <script>
+        // macOS and Windows: fppd plays the groups itself. No PipeWire, ALSA or AES67,
+        // the sound is stereo, and saved changes apply without a restart.
+        var desktopAudio = <?= PlatformIsDesktopOS() ? 'true' : 'false' ?>;
         // Available ALSA cards cache
         var availableCards = [];
         // USB audio bandwidth check result (api/pipewire/audio/usb-check)
@@ -541,6 +565,18 @@
         /////////////////////////////////////////////////////////////////////////////
         // PipeWire status check
         function CheckPipeWireStatus() {
+            if (desktopAudio) {
+                $.getJSON('api/fppd/audio/groups')
+                    .done(function (data) {
+                        var playing = ((data && data.playing) || []).map(function (d) { return EscapeHtml(d.cardName); });
+                        $('#pwStatus').html('<span class="status-indicator status-running"></span>' +
+                            (playing.length ? 'Playing on ' + playing.join(', ') : 'Ready'));
+                    })
+                    .fail(function () {
+                        $('#pwStatus').html('<span class="status-indicator status-stopped"></span>FPPD is not running');
+                    });
+                return;
+            }
             $.getJSON('api/pipewire/audio/sinks')
                 .done(function (data) {
                     var count = data ? data.length : 0;
@@ -748,8 +784,11 @@
                     '<div class="no-groups-msg" id="noGroupsMsg">' +
                     '<i class="fas fa-layer-group"></i>' +
                     '<h4>No Audio Groups Configured</h4>' +
-                    '<p>Create audio output groups to combine multiple sound cards into virtual sinks.<br>' +
-                    'Each group becomes an independent audio output that can be targeted by different streams.</p>' +
+                    (desktopAudio
+                        ? '<p>Create an audio output group to play on several sound cards at once.<br>' +
+                        'With no groups, FPP plays on the Audio Output Device.</p>'
+                        : '<p>Create audio output groups to combine multiple sound cards into virtual sinks.<br>' +
+                        'Each group becomes an independent audio output that can be targeted by different streams.</p>') +
                     '<button class="buttons btn-outline-success waitsForLoad" onclick="AddGroup()">' +
                     '<i class="fas fa-plus"></i> Create First Group</button>' +
                     '</div>'
@@ -799,7 +838,7 @@
             html += '<div class="group-header">';
             html += '<input type="checkbox" class="form-check-input" onchange="ToggleGroupEnabled(' + index + ', this.checked)"' + enabledChecked + ' title="Enable/Disable group">';
             html += '<input type="text" class="group-name-input" value="' + EscapeAttr(group.name) + '" onchange="UpdateGroupName(' + index + ', this.value)" placeholder="Group Name">';
-            html += '<span class="badge bg-info pipewire-badge">Combine Sink: fpp_group_' + EscapeNodeName(group.name) + '</span>';
+            if (!desktopAudio) html += '<span class="badge bg-info pipewire-badge">Combine Sink: fpp_group_' + EscapeNodeName(group.name) + '</span>';
             html += '<div style="flex:1"></div>';
             html += '<button class="buttons btn-outline-danger btn-group-action" onclick="DeleteGroup(' + index + ')" title="Delete Group"><i class="fas fa-trash"></i></button>';
             html += '</div>';
@@ -809,24 +848,26 @@
 
             // Group settings
             html += '<div class="group-settings">';
-            html += '<div>';
-            html += '<label># of Channels Group Accepts:' + HelpIcon('Total number of audio channels this group\'s virtual combine-sink will accept. Sources playing to this group must match this channel count. Common layouts: 2ch (Stereo), 6ch (5.1 Surround), 8ch (7.1 Surround).') + '</label>';
-            html += '<select class="form-select form-select-sm" style="display:inline-block;width:auto;" onchange="UpdateGroupChannels(' + index + ', parseInt(this.value))">';
-            var channelOptions = [2, 4, 6, 8];
-            for (var c = 0; c < channelOptions.length; c++) {
-                var sel = (group.channels === channelOptions[c]) ? ' selected' : '';
-                html += '<option value="' + channelOptions[c] + '"' + sel + '>' + channelOptions[c] + 'ch (' + ChannelLayoutName(channelOptions[c]) + ')</option>';
-            }
-            html += '</select>';
-            html += '</div>';
+            if (!desktopAudio) {
+                html += '<div>';
+                html += '<label># of Channels Group Accepts:' + HelpIcon('Total number of audio channels this group\'s virtual combine-sink will accept. Sources playing to this group must match this channel count. Common layouts: 2ch (Stereo), 6ch (5.1 Surround), 8ch (7.1 Surround).') + '</label>';
+                html += '<select class="form-select form-select-sm" style="display:inline-block;width:auto;" onchange="UpdateGroupChannels(' + index + ', parseInt(this.value))">';
+                var channelOptions = [2, 4, 6, 8];
+                for (var c = 0; c < channelOptions.length; c++) {
+                    var sel = (group.channels === channelOptions[c]) ? ' selected' : '';
+                    html += '<option value="' + channelOptions[c] + '"' + sel + '>' + channelOptions[c] + 'ch (' + ChannelLayoutName(channelOptions[c]) + ')</option>';
+                }
+                html += '</select>';
+                html += '</div>';
 
-            html += '<div>';
-            html += '<label><input type="checkbox" class="form-check-input" onchange="UpdateGroupLatency(' + index + ', this.checked)"' + latencyChecked + '> Latency Compensation' + HelpIcon('When enabled, PipeWire measures the latency of each member sound card and delays the faster ones so all outputs play in sync. Recommended when combining cards with different hardware (e.g. USB + HDMI) to avoid audible timing drift between outputs.') + '</label>';
-            html += '</div>';
+                html += '<div>';
+                html += '<label><input type="checkbox" class="form-check-input" onchange="UpdateGroupLatency(' + index + ', this.checked)"' + latencyChecked + '> Latency Compensation' + HelpIcon('When enabled, PipeWire measures the latency of each member sound card and delays the faster ones so all outputs play in sync. Recommended when combining cards with different hardware (e.g. USB + HDMI) to avoid audible timing drift between outputs.') + '</label>';
+                html += '</div>';
+            }
 
             // Volume control for the group sink
             html += '<div class="volume-slider-container">';
-            html += '<label><i class="fas fa-volume-up"></i>' + HelpIcon('Master volume for the entire group combine-sink. This scales the mixed output sent to all member sound cards. Adjusts in real-time without needing to re-apply.') + '</label>';
+            html += '<label><i class="fas fa-volume-up"></i>' + HelpIcon('Master volume for the entire group. This scales the mixed output sent to all member sound cards. Adjusts in real-time without needing to re-apply.') + '</label>';
             html += '<input type="range" class="form-range" min="0" max="100" value="' + (group.volume ?? 100) + '" oninput="UpdateGroupVolumeDisplay(this); ScheduleGroupVolume(' + index + ', this.value)">';
             html += '<span class="volume-value">' + (group.volume ?? 100) + '%</span>';
             html += '</div>';
@@ -837,13 +878,13 @@
             html += '<table class="member-table">';
             html += '<thead><tr>';
             html += '<th style="width:30px">#</th>';
-            html += '<th>Sound Card' + HelpIcon('The physical ALSA sound card to include in this group. Each card receives a copy of the group audio according to its channel mapping.') + '</th>';
-            html += '<th>Card Channels' + HelpIcon('Number of channels the physical card will receive. Set this to match the card\'s actual capability (e.g. 2 for stereo, 8 for 7.1).') + '</th>';
+            html += '<th>Sound Card' + HelpIcon('The physical sound card to include in this group. Each card receives a copy of the group audio according to its channel mapping.') + '</th>';
+            if (!desktopAudio) html += '<th>Card Channels' + HelpIcon('Number of channels the physical card will receive. Set this to match the card\'s actual capability (e.g. 2 for stereo, 8 for 7.1).') + '</th>';
             html += '<th>Channel Mapping' + HelpIcon('Maps each of this card\'s channels to a position in the group\'s channel layout. For example, you can route the group\'s Front-Left to this card\'s Front-Left, or remap surround channels to stereo outputs.') + '</th>';
             html += '<th>Volume' + HelpIcon('Per-card volume. Adjusts this member\'s output level independently from the group master volume. Useful for balancing levels between different sound cards. Adjusts in real-time.') + '</th>';
-            html += '<th>Delay (ms)' + HelpIcon('Per-card delay compensation in milliseconds. Use this to synchronize outputs that have different inherent latencies (e.g. AES67 network audio vs local USB). Delay the faster outputs so they match the slowest one. Adjustable in real-time. Use the Sync Calibration tool to dial in the exact values.') + '</th>';
-            html += '<th>Rate' + HelpIcon('Sample rate for this card\u2019s ALSA adapter. \u201cAuto\u201d lets PipeWire negotiate the best rate. Override only if a specific card needs a fixed rate.') + '</th>';
-            html += '<th>Period' + HelpIcon('ALSA period size (DMA transfer size) for this card. \u201cAuto\u201d uses the default (1024). Larger values increase latency but improve stability for some USB devices.') + '</th>';
+            html += '<th>Delay (ms)' + HelpIcon('Per-card delay compensation in milliseconds. ' + (desktopAudio ? 'FPP already lines the cards up by the delay each one reports, so use this for what comes after the card: speakers further away, a transmitter, a wireless link. ' : 'Use this to synchronize outputs that have different inherent latencies (e.g. AES67 network audio vs local USB). ') + 'Delay the faster outputs so they match the slowest one. Adjustable in real-time. Use the Sync Calibration tool to dial in the exact values.') + '</th>';
+            if (!desktopAudio) html += '<th>Rate' + HelpIcon('Sample rate for this card\u2019s ALSA adapter. \u201cAuto\u201d lets PipeWire negotiate the best rate. Override only if a specific card needs a fixed rate.') + '</th>';
+            if (!desktopAudio) html += '<th>Period' + HelpIcon('ALSA period size (DMA transfer size) for this card. \u201cAuto\u201d uses the default (1024). Larger values increase latency but improve stability for some USB devices.') + '</th>';
             html += '<th style="width:60px"></th>';
             html += '</tr></thead>';
             html += '<tbody id="members-' + group.id + '">';
@@ -853,7 +894,7 @@
                     html += RenderMemberRow(group, index, m);
                 }
             } else {
-                html += '<tr class="no-members-row"><td colspan="9" style="text-align:center;color:var(--bs-secondary-color,#6c757d);padding:1.5rem;">';
+                html += '<tr class="no-members-row"><td colspan="' + (desktopAudio ? 6 : 9) + '" style="text-align:center;color:var(--bs-secondary-color,#6c757d);padding:1.5rem;">';
                 html += '<i class="fas fa-info-circle"></i> No sound cards added to this group yet';
                 html += '</td></tr>';
             }
@@ -873,7 +914,9 @@
             html += '<div class="sync-cal-header">';
             html += '<strong><i class="fas fa-stopwatch"></i> Sync Calibration Mode</strong>';
             html += '<span class="sync-cal-desc">A metronome click track plays through the group. Adjust each member\'s delay until all outputs sound simultaneous. ' +
-                'Set the slowest output (usually AES67/network) to 0ms and add delay to the faster outputs.</span>';
+                (desktopAudio
+                    ? 'It plays on every enabled group. Leave the output heard last at 0ms and add delay to the others.'
+                    : 'Set the slowest output (usually AES67/network) to 0ms and add delay to the faster outputs.') + '</span>';
             html += '</div>';
             html += '<div class="sync-cal-controls">';
             html += '<button class="buttons btn-outline-success btn-sm" id="sync-play-btn-' + index + '" onclick="StartCalibrationPlayback(' + index + ')">';
@@ -908,15 +951,17 @@
             var html = '<tr data-member="' + memberIndex + '">';
             html += '<td>' + (memberIndex + 1) + '</td>';
             html += '<td>' + cardSelect + '</td>';
-            html += '<td>';
-            html += '<select class="form-select form-select-sm" style="width:auto;display:inline-block;" onchange="UpdateMemberChannels(' + groupIndex + ',' + memberIndex + ', parseInt(this.value))">';
-            var chOpts = [1, 2, 4, 6, 8];
-            for (var c = 0; c < chOpts.length; c++) {
-                var sel = (member.channels === chOpts[c]) ? ' selected' : '';
-                html += '<option value="' + chOpts[c] + '"' + sel + '>' + chOpts[c] + '</option>';
+            if (!desktopAudio) {
+                html += '<td>';
+                html += '<select class="form-select form-select-sm" style="width:auto;display:inline-block;" onchange="UpdateMemberChannels(' + groupIndex + ',' + memberIndex + ', parseInt(this.value))">';
+                var chOpts = [1, 2, 4, 6, 8];
+                for (var c = 0; c < chOpts.length; c++) {
+                    var sel = (member.channels === chOpts[c]) ? ' selected' : '';
+                    html += '<option value="' + chOpts[c] + '"' + sel + '>' + chOpts[c] + '</option>';
+                }
+                html += '</select>';
+                html += '</td>';
             }
-            html += '</select>';
-            html += '</td>';
             html += '<td>' + channelMapping;
             // EQ toggle button
             html += '<div style="margin-top:0.35rem;">';
@@ -939,26 +984,28 @@
             html += 'oninput="ScheduleDelayUpdate(' + groupIndex + ',' + memberIndex + ', parseFloat(this.value))">';
             html += '</div>';
             html += '</td>';
-            // Sample rate
-            html += '<td>';
-            var curRate = member.sampleRate || 0;
-            html += '<select class="form-select form-select-sm" style="width:auto;" onchange="UpdateMemberSampleRate(' + groupIndex + ',' + memberIndex + ', parseInt(this.value))">';
-            var rateOpts = [{ v: 0, l: 'Auto' }, { v: 44100, l: '44100' }, { v: 48000, l: '48000' }, { v: 96000, l: '96000' }];
-            for (var ri = 0; ri < rateOpts.length; ri++) {
-                html += '<option value="' + rateOpts[ri].v + '"' + (curRate === rateOpts[ri].v ? ' selected' : '') + '>' + rateOpts[ri].l + '</option>';
+            if (!desktopAudio) {
+                // Sample rate
+                html += '<td>';
+                var curRate = member.sampleRate || 0;
+                html += '<select class="form-select form-select-sm" style="width:auto;" onchange="UpdateMemberSampleRate(' + groupIndex + ',' + memberIndex + ', parseInt(this.value))">';
+                var rateOpts = [{ v: 0, l: 'Auto' }, { v: 44100, l: '44100' }, { v: 48000, l: '48000' }, { v: 96000, l: '96000' }];
+                for (var ri = 0; ri < rateOpts.length; ri++) {
+                    html += '<option value="' + rateOpts[ri].v + '"' + (curRate === rateOpts[ri].v ? ' selected' : '') + '>' + rateOpts[ri].l + '</option>';
+                }
+                html += '</select>';
+                html += '</td>';
+                // Period size
+                html += '<td>';
+                var curPeriod = member.periodSize || 0;
+                html += '<select class="form-select form-select-sm" style="width:auto;" onchange="UpdateMemberPeriodSize(' + groupIndex + ',' + memberIndex + ', parseInt(this.value))">';
+                var periodOpts = [{ v: 0, l: 'Auto' }, { v: 1024, l: '1024' }, { v: 1536, l: '1536' }, { v: 2048, l: '2048' }, { v: 2560, l: '2560' }, { v: 3072, l: '3072' }, { v: 4096, l: '4096' }, { v: 8192, l: '8192' }];
+                for (var pi = 0; pi < periodOpts.length; pi++) {
+                    html += '<option value="' + periodOpts[pi].v + '"' + (curPeriod === periodOpts[pi].v ? ' selected' : '') + '>' + periodOpts[pi].l + '</option>';
+                }
+                html += '</select>';
+                html += '</td>';
             }
-            html += '</select>';
-            html += '</td>';
-            // Period size
-            html += '<td>';
-            var curPeriod = member.periodSize || 0;
-            html += '<select class="form-select form-select-sm" style="width:auto;" onchange="UpdateMemberPeriodSize(' + groupIndex + ',' + memberIndex + ', parseInt(this.value))">';
-            var periodOpts = [{ v: 0, l: 'Auto' }, { v: 1024, l: '1024' }, { v: 1536, l: '1536' }, { v: 2048, l: '2048' }, { v: 2560, l: '2560' }, { v: 3072, l: '3072' }, { v: 4096, l: '4096' }, { v: 8192, l: '8192' }];
-            for (var pi = 0; pi < periodOpts.length; pi++) {
-                html += '<option value="' + periodOpts[pi].v + '"' + (curPeriod === periodOpts[pi].v ? ' selected' : '') + '>' + periodOpts[pi].l + '</option>';
-            }
-            html += '</select>';
-            html += '</td>';
             html += '<td>';
             html += '<button class="buttons btn-outline-danger btn-group-action" onclick="RemoveMember(' + groupIndex + ',' + memberIndex + ')" title="Remove"><i class="fas fa-times"></i></button>';
             html += '</td>';
@@ -966,7 +1013,7 @@
 
             // EQ panel row (expandable)
             html += '<tr id="eq-panel-row-' + groupIndex + '-' + memberIndex + '" style="display:none;">';
-            html += '<td colspan="9">';
+            html += '<td colspan="' + (desktopAudio ? 6 : 9) + '">';
             html += '<div id="eq-panel-content-' + groupIndex + '-' + memberIndex + '">';
             html += BuildEQPanel(groupIndex, memberIndex, member);
             html += '</div>';
@@ -1008,7 +1055,11 @@
                 if (card.isAES67) continue;
                 if (card.cardId in usedCards) continue;
                 var sel = (card.cardId === selectedCardId) ? ' selected' : '';
-                var label = EscapeHtml(card.cardName) + ' [' + EscapeHtml(card.cardId) + ']';
+                var label = EscapeHtml(card.cardName);
+                // On macOS and Windows an id is only good for telling namesakes apart.
+                if (!desktopAudio || availableCards.some(function (c) { return c.cardId !== card.cardId && c.cardName === card.cardName; })) {
+                    label += ' [' + EscapeHtml(card.cardId) + ']';
+                }
                 if (card.byPath) label += ' (' + EscapeHtml(card.byPath) + ')';
                 // Prepend user-defined alias (issue #2586) if set.
                 if (card.alias) label = EscapeHtml(card.alias) + ' — ' + label;
@@ -1098,7 +1149,7 @@
             html += '<label class="form-check-label">';
             html += '<input type="checkbox" class="form-check-input"' + enabledChecked;
             html += ' onchange="ToggleEQ(' + groupIndex + ',' + memberIndex + ',this.checked)">';
-            html += ' Parametric EQ' + HelpIcon('Enables a per-card parametric equalizer using PipeWire filter-chain biquad filters. When enabled, audio passes through the EQ processing before reaching this sound card. Add bands to shape the frequency response. Changes apply in real-time once the group config has been applied at least once.') + '</label>';
+            html += ' Parametric EQ' + HelpIcon('Enables a per-card parametric equalizer using biquad filters. When enabled, audio passes through the EQ processing before reaching this sound card. Add bands to shape the frequency response. Changes apply in real-time once the group config has been applied at least once.') + '</label>';
             html += '</div>';
             html += '<div>';
             html += '<button class="btn btn-sm btn-outline-success" onclick="AddEQBand(' + groupIndex + ',' + memberIndex + ')" title="Add Band">';
@@ -1612,6 +1663,11 @@
                 contentType: 'application/json',
                 data: JSON.stringify({ groupIndex: groupIndex }),
                 success: function (resp) {
+                    if (resp && resp.status === 'ERROR') {
+                        playBtn.prop('disabled', false).html('<i class="fas fa-play"></i> Play Click Track');
+                        DialogError('Calibration Error', resp.message);
+                        return;
+                    }
                     syncCalActive[groupIndex] = true;
                     playBtn.prop('disabled', false).html('<i class="fas fa-play"></i> Playing...');
                     $.jGrowl('Click track playing — adjust delay sliders until all outputs are in sync', { themeState: 'highlight' });
@@ -1701,6 +1757,7 @@
                     }
                     ClearUnsavedChanges();
                     $.jGrowl('Audio groups saved', { themeState: 'highlight' });
+                    if (desktopAudio) setTimeout(CheckPipeWireStatus, 1000);
                 },
                 error: function (xhr) {
                     DialogError('Save Error', 'Failed to save audio groups: ' + (xhr.responseText || 'Unknown error'));
@@ -1709,6 +1766,12 @@
         }
 
         function ApplyGroups() {
+            if (desktopAudio) {
+                // fppd loads the file as soon as it is saved
+                StopAllCalibration();
+                SaveGroups();
+                return;
+            }
             var body = 'This will save the current configuration, restart PipeWire audio services, and restart FPPD.<br><br>' +
                 'Any currently playing audio will be interrupted briefly.';
             var applyLabel = 'Save & Apply';

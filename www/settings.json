@@ -136,6 +136,7 @@
 				"disableIPAnnouncement",
 				"disableAudioVolumeSlider",
 				"DesktopAudioMixer",
+				"DesktopAudioGroups",
 				"PipeWireKeepOutputOpen",
 				"globalMediaOffset",
 				"AudioCardAliases"
@@ -1466,9 +1467,24 @@
 			],
 			"children": {
 				"1": [
+					"DesktopAudioGroups",
 					"PipeWireKeepOutputOpen"
 				]
 			}
+		},
+		"DesktopAudioGroups": {
+			"name": "DesktopAudioGroups",
+			"description": "Audio Output Groups",
+			"tip": "Play on several sound cards at once, each with its own volume, delay and EQ.  With no groups, FPP plays on the Audio Output Device.",
+			"type": "modal",
+			"modalUrl": "pipewire-audio.php?modal=1",
+			"icon": "fas fa-layer-group",
+			"buttonText": "Configure Output Audio Groups",
+			"modalTitle": "Audio Output Groups",
+			"platforms": [
+				"MacOS",
+				"Windows"
+			]
 		},
 		"PipeWireKeepOutputOpen": {
 			"name": "PipeWireKeepOutputOpen",

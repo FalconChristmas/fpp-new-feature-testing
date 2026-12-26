@@ -200,6 +200,7 @@ fpp_program(fppd
     mediaoutput/AudioLevelMonitor.cpp
     mediaoutput/AudioOutputStream.cpp
     mediaoutput/AudioSourceRegistry.cpp
+    mediaoutput/DesktopAudioGroups.cpp
     mediaoutput/DesktopAudioMixer.cpp
     mediaoutput/DesktopOutputStream.cpp
     mediaoutput/DrmCards.cpp

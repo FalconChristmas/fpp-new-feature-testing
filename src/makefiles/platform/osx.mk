@@ -31,7 +31,7 @@ LDFLAGS += -Wl,-headerpad_max_install_names
 MAGICK_INCLUDE_PATH=-I$(HOMEBREW)/include/GraphicsMagick
 
 OBJECTS_fpp_so += MacOSUtils.o MacOSApp.o MacOSCrash.o
-OBJECTS_fpp_so += mediaoutput/DesktopAudioMixer.o mediaoutput/DesktopOutputStream.o mediaoutput/CoreAudioDevice.o
+OBJECTS_fpp_so += mediaoutput/DesktopAudioGroups.o mediaoutput/DesktopAudioMixer.o mediaoutput/DesktopOutputStream.o mediaoutput/CoreAudioDevice.o
 
 # Line tables, for the symbols build-app.sh keeps beside the app.  They stay in
 # the object files: the programs hold only where to find them.

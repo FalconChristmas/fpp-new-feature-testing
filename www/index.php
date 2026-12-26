@@ -15,7 +15,10 @@
     <?php
     // The mixer only has anything to show in PipeWire Advanced mode, where the
     // graph actually has multiple independently controllable levels.
-    $pwAdvancedMode = isset($settings['MediaBackend']) && strtolower($settings['MediaBackend']) == 'pipewire';
+    // On macOS and Windows that is FPP's own mixer.
+    $pwAdvancedMode = PlatformIsDesktopOS()
+        ? ($settings['DesktopAudioMixer'] ?? '0') == '1'
+        : isset($settings['MediaBackend']) && strtolower($settings['MediaBackend']) == 'pipewire';
     if ($pwAdvancedMode) {
         ?>
         <script type="text/javascript"

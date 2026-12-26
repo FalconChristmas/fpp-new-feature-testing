@@ -94,6 +94,10 @@ extern std::atomic_int fppdStopSignalsReady;
 #include "mediaoutput/AES67Manager.h"
 #include "mediaoutput/AudioSourceRegistry.h"
 #include "mediaoutput/AudioLevelMonitor.h"
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+#include "mediaoutput/DesktopAudioGroups.h"
+#include "mediaoutput/DesktopAudioMixer.h"
+#endif
 #include "mediaoutput/MediaOutputBase.h"
 #include "mediaoutput/MediaOutputStatus.h"
 #include "mediaoutput/OpusRTPManager.h"
@@ -742,6 +746,21 @@ void APIServer::Init(void) {
     };
     app.registerHandler("/rtspoutput", copyHandler(handleRTSPOutput), {drogon::Get, drogon::Head});
     app.registerHandlerViaRegex("/rtspoutput/.*", copyHandler(handleRTSPOutput), {drogon::Get, drogon::Head});
+#endif
+
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+    // How an output group or one of its cards plays, before it is saved (the
+    // sliders on the Audio Output Groups page): DesktopAudioGroups::Update().
+    app.registerHandler("/fppd/audio/groups/live", copyHandler([](const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& callback) {
+        Json::Value change, result;
+        std::string error = "Invalid JSON";
+        bool ok = DesktopAudioMixer::Enabled() && LoadJsonFromString(std::string(req->getBody()), change) && DesktopAudioGroups::Update(change, &error);
+        result["status"] = ok ? "OK" : "ERROR";
+        if (!ok) {
+            result["message"] = DesktopAudioMixer::Enabled() ? error : "The FPP Audio Mixer is not in use";
+        }
+        callback(makeStringResponse(SaveJsonToString(result), ok ? 200 : 400, "application/json"));
+    }), {drogon::Post});
 #endif
 
 #ifdef HAS_AUDIO_LEVEL_MONITOR
@@ -1619,6 +1638,14 @@ HttpResponsePtr PlayerResource::render_GET(const HttpRequestPtr& req) {
         for (auto& d : DesktopAudioDevices()) {
             result["outputs"].append(d.first);
         }
+        SetOKResult(result, "");
+#endif
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+    } else if (url == "audio/groups") {
+        result["enabled"] = DesktopAudioMixer::Enabled();
+        result["devices"] = DesktopAudioGroups::Devices();
+        result["playing"] = DesktopAudioGroups::Status();
+        result["slots"] = StreamSlotManager::Instance().GetAllSlotsStatus();
         SetOKResult(result, "");
 #endif
     } else if (url == "sequence") {

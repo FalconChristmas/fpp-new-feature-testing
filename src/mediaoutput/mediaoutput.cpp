@@ -47,6 +47,7 @@
 #include "AudioOutputStream.h"
 #include "config.h"
 #ifdef HAS_DESKTOP_AUDIO_MIXER
+#include "DesktopAudioGroups.h"
 #include "DesktopAudioMixer.h"
 #endif
 #include "StreamSlotManager.h"
@@ -239,6 +240,7 @@ void InitMediaOutput(void) {
         // FPP's own volume, which nothing but FPP remembers.
         int vol = getSettingInt("volume", -1);
         setVolume(vol < 0 ? 70 : vol);
+        DesktopAudioGroups::Init();
     }
 #endif
 #ifdef HAS_GSTREAMER

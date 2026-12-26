@@ -34,6 +34,11 @@ public:
     static std::unique_ptr<DesktopAudioDevice> Open(const std::string& id, RenderFn render, void* ctx, std::string* error);
     // The computer's default output device; "" if there is none.
     static std::string DefaultId();
+    // The connected device a saved id (an output group member's cardId) names,
+    // as Open() wants it; "" while it isn't connected.  Ids for Open() can
+    // change when a device is plugged in again, saved ones don't.
+    static std::string FromSavedId(const std::string& saved);
+    static std::string SavedId(const std::string& id);
     // Call `changed`, on any thread, when devices come or go, the default
     // changes, or an open device changes its format.  Set once.
     static void Watch(void (*changed)());

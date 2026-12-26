@@ -30,6 +30,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <vector>
 #include <wrl/client.h>
@@ -362,6 +363,23 @@ std::string DesktopAudioDevice::DefaultId() {
         CoTaskMemFree(id);
     }
     return found;
+}
+
+std::string DesktopAudioDevice::FromSavedId(const std::string& saved) {
+    // Endpoint ids stay the same; only whether it is there has to be seen.
+    ComPtr<IMMDeviceEnumerator> devices = Enumerator();
+    ComPtr<IMMDevice> device;
+    DWORD state = 0;
+    std::wstring id(saved.begin(), saved.end());  // ASCII
+    if (!devices || id.empty() || FAILED(devices->GetDevice(id.c_str(), &device)) || FAILED(device->GetState(&state)) ||
+        state != DEVICE_STATE_ACTIVE) {
+        return "";
+    }
+    return saved;
+}
+
+std::string DesktopAudioDevice::SavedId(const std::string& id) {
+    return id;
 }
 
 void DesktopAudioDevice::Watch(void (*changed)()) {

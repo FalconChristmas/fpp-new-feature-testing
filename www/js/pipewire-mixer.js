@@ -161,7 +161,11 @@ function PWMixerPoll() {
 		})
 		.fail(function () {
 			$('#pwMixerBody').html(
-				"<div class='alert alert-warning'>Could not read the PipeWire graph. Is the PipeWire backend running?</div>"
+				"<div class='alert alert-warning'>" +
+					(PlatformIsDesktopOS()
+						? 'Could not read the audio levels. Is FPPD running?'
+						: 'Could not read the PipeWire graph. Is the PipeWire backend running?') +
+					'</div>'
 			);
 		})
 		.always(function () {
@@ -325,7 +329,8 @@ function PWMixerStrip(opts) {
 		h += " onclick=\"PWMixerToggleMute('" + id + "')\" title='" + muteLabel + "' aria-label='" + muteLabel + "'>";
 		h += "<i class='fas fa-fw fa-volume-" + (muted ? 'mute' : 'up') + "'></i></button>";
 	}
-	if (opts.nodeName) {
+	// Listening in the browser captures a PipeWire node.
+	if (opts.nodeName && !PlatformIsDesktopOS()) {
 		var previewing = pwMixer.previewNode === opts.nodeName;
 		var listenLabel = previewing
 			? 'Stop listening to ' + PWMixerEscape(opts.label)
@@ -579,10 +584,11 @@ function PWMixerRender(force) {
 			// The parent is now structural, so the sublabel says what the strip
 			// is instead of repeating the group name, and names the card when
 			// the config carries a description the bare cardId does not.
-			var mbrSub = mbr.cardName && mbr.cardName !== mbr.cardId ? 'Output \u00b7 ' + mbr.cardName : 'Output';
+			var mbrSub = mbr.cardName && mbr.cardName !== mbr.cardId && !PlatformIsDesktopOS() ? 'Output \u00b7 ' + mbr.cardName : 'Output';
 			memberHtml += PWMixerStrip({
 				id: 'pwm_member_' + g + '_' + m,
-				label: mbr.cardId,
+				// A Mac's or Windows' cardId says nothing to a person.
+				label: PlatformIsDesktopOS() ? mbr.cardName || mbr.cardId : mbr.cardId,
 				sublabel: mbrSub,
 				title: fxNode,
 				nodeName: fxNode,
@@ -746,7 +752,8 @@ function PWMixerRender(force) {
 	// Laid out the way the audio actually travels: master, then the sources
 	// (stream slots), the buses they feed, how those are routed, and finally
 	// what comes out.
-	h += secStreams + secInputs + secRouting + secOutputs;
+	// A Mac or Windows computer has no input groups or routing to show.
+	h += secStreams + (PlatformIsDesktopOS() ? '' : secInputs + secRouting) + secOutputs;
 
 	$('#pwMixerBody').html(h);
 }

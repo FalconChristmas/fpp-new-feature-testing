@@ -477,6 +477,65 @@ function GetPipeWireAudioGroups()
 }
 
 /////////////////////////////////////////////////////////////////////////////
+// On macOS and Windows there is no PipeWire: fppd plays the output groups
+// itself (src/mediaoutput/DesktopAudioGroups.h).  It loads the groups file
+// whenever that changes, so there is nothing to apply, and takes changes that
+// aren't saved yet here: groupId, cardId (none for the group itself) and any
+// of volume, mute, delayMs, eq.  Returns its answer, or null if there is none.
+function DesktopAudioRequest($path, $body = null)
+{
+    $http = array('timeout' => 3, 'ignore_errors' => true);
+    if ($body !== null) {
+        $http += array('method' => 'POST', 'header' => 'Content-Type: application/json', 'content' => json_encode($body));
+    }
+    $answer = @file_get_contents('http://127.0.0.1:32322/fppd/audio/groups' . $path, false, stream_context_create(array('http' => $http)));
+    return $answer === false ? null : json_decode($answer, true);
+}
+
+// The state of each enabled group and card, and of each stream slot, by the
+// names their nodes have in a PipeWire graph.
+function DesktopAudioNodeStates()
+{
+    global $settings;
+    $slug = function ($name) {
+        return preg_replace('/[^a-zA-Z0-9_]/', '_', strtolower($name));
+    };
+    $answer = DesktopAudioRequest('');
+    $playing = array_column(isset($answer['playing']) ? $answer['playing'] : array(), 'cardId');
+    $nodes = array();
+    foreach (isset($answer['slots']) ? $answer['slots'] : array() as $slot) {
+        $nodes[$slot['nodeName']] = $slot['status'] === 'playing' ? 'running' : 'idle';
+    }
+    $file = $settings['mediaDirectory'] . "/config/pipewire-audio-groups.json";
+    $config = file_exists($file) ? json_decode(file_get_contents($file), true) : null;
+    foreach (isset($config['groups']) ? $config['groups'] : array() as $group) {
+        if (empty($group['enabled'])) {
+            continue;
+        }
+        $state = 'idle';
+        foreach (isset($group['members']) ? $group['members'] : array() as $member) {
+            $cardId = isset($member['cardId']) ? $member['cardId'] : '';
+            $runs = in_array($cardId, $playing, true);
+            $nodes['fpp_fx_g' . intval($group['id'] ?? 0) . '_' . $slug($cardId)] = $runs ? 'running' : 'idle';
+            if ($runs) {
+                $state = 'running';
+            }
+        }
+        $nodes['fpp_group_' . $slug($group['name'] ?? 'Group')] = $state;
+    }
+    return $nodes;
+}
+
+function DesktopAudioLive($change)
+{
+    $answer = DesktopAudioRequest('/live', $change);
+    if (is_array($answer) && isset($answer['status']) && $answer['status'] === 'OK') {
+        return json(array("status" => "OK"));
+    }
+    return json(array("status" => "NOT_RUNNING", "message" => isset($answer['message']) ? $answer['message'] : "FPPD did not answer"));
+}
+
+/////////////////////////////////////////////////////////////////////////////
 // POST /api/pipewire/audio/groups
 function SavePipeWireAudioGroups()
 {
@@ -565,6 +624,9 @@ function pw_store_node_targets($configFile, $resolvedCardMap)
 // Generates PipeWire config files and restarts PipeWire services
 function ApplyPipeWireAudioGroups($overrideData = null, $skipRestart = false)
 {
+    if (PlatformIsDesktopOS()) {
+        return json(array("status" => "OK", "message" => "Audio output groups applied", "restartRequired" => false));
+    }
     global $settings, $SUDO;
 
     // No graph to apply to: it would write config files, stop playback and
@@ -1289,6 +1351,20 @@ function GetPipeWireAudioCards()
 {
     global $SUDO, $settings;
 
+    if (PlatformIsDesktopOS()) {
+        $cards = array();
+        $answer = DesktopAudioRequest('');
+        foreach (isset($answer['devices']) ? $answer['devices'] : array() as $device) {
+            $cards[] = array(
+                "cardId" => $device['cardId'],
+                "cardName" => $device['cardName'],
+                "channels" => 2,
+                "isDefault" => $device['default'],
+            );
+        }
+        return json($cards);
+    }
+
     $cards = array();
 
     // User-defined sound card aliases (issue #2586) keyed by ALSA card ID
@@ -1766,6 +1842,9 @@ function UsbFindTTOwner($devPath, $sysfs = '/sys/bus/usb/devices')
 // the UI can report the failure even if the topology heuristic misses it.
 function GetUsbAudioBandwidthCheck()
 {
+    if (PlatformIsDesktopOS()) {
+        return json(array("conflicts" => array(), "kernelErrors" => array()));
+    }
     global $SUDO;
 
     $sysfs = '/sys/bus/usb/devices';
@@ -1891,7 +1970,10 @@ function SetPipeWireGroupVolume($body = null)
 
     $env = "PIPEWIRE_RUNTIME_DIR=/run/pipewire-fpp XDG_RUNTIME_DIR=/run/pipewire-fpp PULSE_RUNTIME_PATH=/run/pipewire-fpp/pulse";
 
-    if ($isMuteToggle) {
+    if (PlatformIsDesktopOS()) {
+        // fppd applies it from the file, below.
+        $return_val = 0;
+    } elseif ($isMuteToggle) {
         exec($SUDO . " " . $env . " timeout 5 pactl set-sink-mute $sink " . ($mute ? "1" : "0") . " 2>&1", $output, $return_val);
     } else {
         exec($SUDO . " " . $env . " timeout 5 pactl set-sink-volume $sink {$volume}% 2>&1", $output, $return_val);
@@ -1974,6 +2056,9 @@ function UpdatePipeWireEQRealtime()
         http_response_code(400);
         return json(array("status" => "ERROR", "message" => "Missing cardId or bands"));
     }
+    if (PlatformIsDesktopOS()) {
+        return DesktopAudioLive(array("groupId" => $groupId, "cardId" => $cardId, "eq" => array("enabled" => true, "bands" => $bands)));
+    }
 
     $nodeId = FindFXFilterChainNodeId($groupId, $cardId);
 
@@ -2030,6 +2115,9 @@ function UpdatePipeWireDelayRealtime()
     if (empty($cardId)) {
         http_response_code(400);
         return json(array("status" => "ERROR", "message" => "Missing cardId"));
+    }
+    if (PlatformIsDesktopOS()) {
+        return DesktopAudioLive(array("groupId" => $groupId, "cardId" => $cardId, "delayMs" => $delayMs));
     }
 
     $nodeId = FindFXFilterChainNodeId($groupId, $cardId);
@@ -2093,6 +2181,9 @@ function GetSyncCalibrationSinkForGroup($groupIndex)
 // directly to the selected group's combine sink (bypassing fppd routing).
 function StartSyncCalibration()
 {
+    if (PlatformIsDesktopOS()) {
+        return StartDesktopSyncCalibration();
+    }
     global $settings;
 
     $data = json_decode(file_get_contents('php://input'), true);
@@ -2130,6 +2221,44 @@ function StartSyncCalibration()
     }
 
     return StartSyncCalibrationPlayback($sinkName, $clickFile, true);
+}
+
+// On macOS and Windows fppd plays it, as any other media, on the stream slot
+// least likely to be in use.  Every enabled group plays what fppd plays.
+const DESKTOP_SYNC_SLOT = 5;
+function StartDesktopSyncCalibration()
+{
+    global $settings;
+    $data = json_decode(file_get_contents('php://input'), true);
+    $file = isset($data['mediaFile']) ? trim($data['mediaFile']) : '';
+    $musicDir = $settings['mediaDirectory'] . "/music";
+    if ($file === '') {
+        $file = 'fpp_sync_click.wav';
+        if (!file_exists("$musicDir/$file") && !GenerateSyncClickTrack("$musicDir/$file")) {
+            return json(array("status" => "ERROR", "message" => "Failed to generate click track"));
+        }
+    }
+    $resolved = realpath("$musicDir/$file");
+    if ($resolved === false || !PathIsWithin($resolved, realpath($musicDir)) || !is_file($resolved)) {
+        return json(array("status" => "ERROR", "message" => "Media file not found: " . $file));
+    }
+    $loops = $file === 'fpp_sync_click.wav' ? "100" : "1";
+    if (DesktopSyncCommand("Play Media", array($file, $loops, "0", (string) DESKTOP_SYNC_SLOT)) === false) {
+        return json(array("status" => "ERROR", "message" => "FPPD did not play it"));
+    }
+    return json(array("status" => "OK", "message" => "Sync calibration started"));
+}
+
+function StopDesktopSyncCalibration()
+{
+    DesktopSyncCommand("Stop Media Slot", array((string) DESKTOP_SYNC_SLOT));
+}
+
+function DesktopSyncCommand($command, $args)
+{
+    return @file_get_contents('http://127.0.0.1:32322/command', false, stream_context_create(array('http' => array(
+        'timeout' => 5, 'method' => 'POST', 'header' => 'Content-Type: application/json',
+        'content' => json_encode(array("command" => $command, "args" => $args))))));
 }
 
 // Synthesize the sync calibration click track as a 16-bit mono 44100 Hz WAV.
@@ -2234,6 +2363,10 @@ function StartSyncCalibrationPlayback($sinkName, $absFile, $loop)
 // Stop sync calibration playback
 function StopSyncCalibration()
 {
+    if (PlatformIsDesktopOS()) {
+        StopDesktopSyncCalibration();
+        return json(array("status" => "OK", "message" => "Sync calibration stopped"));
+    }
     StopSyncCalibrationInternal();
     return json(array("status" => "OK", "message" => "Sync calibration stopped"));
 }
@@ -3150,6 +3283,9 @@ function SetStreamSlotVolume($bodyOverride = null)
 // one more consumer of the same pw-dump the volume setters already shell.
 function GetPipeWireNodeStates()
 {
+    if (PlatformIsDesktopOS()) {
+        return json(array("status" => "OK", "nodes" => DesktopAudioNodeStates(), "entities" => new stdClass()));
+    }
     global $SUDO;
 
     $env = "PIPEWIRE_RUNTIME_DIR=/run/pipewire-fpp XDG_RUNTIME_DIR=/run/pipewire-fpp";
@@ -3571,6 +3707,10 @@ function GetPipeWireVolumeTargets()
 // Returns status for all 5 stream slots (active/idle, media filename, timing).
 function GetStreamSlotStatus()
 {
+    if (PlatformIsDesktopOS()) {
+        $answer = DesktopAudioRequest('');
+        return json(isset($answer['slots']) ? $answer['slots'] : array());
+    }
     $result = array();
 
     // Query fppd status. No /api prefix: that is added by Apache for the PHP

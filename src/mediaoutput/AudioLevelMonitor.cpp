@@ -13,6 +13,11 @@
 #include "fpp-pch.h"
 
 #include "AudioLevelMonitor.h"
+#include "config.h"
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+#include "DesktopAudioGroups.h"
+#include "DesktopAudioMixer.h"
+#endif
 
 #ifdef HAS_AUDIO_LEVEL_MONITOR
 
@@ -133,6 +138,17 @@ void AudioLevelMonitor::Subscribe(const std::vector<Target>& nodes, int ttlMs) {
         }
         wanted[t.name] = t.isSink;
     }
+
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+    // The mixer knows how loud everything is that it plays: no pipelines.
+    if (DesktopAudioMixer::Enabled()) {
+        std::lock_guard<std::mutex> lk(m_lock);
+        m_wanted = wanted;
+        m_expiresMS = GetMonotonicTimeMS() + std::max(1000, ttlMs);
+        m_active.store(!wanted.empty());
+        return;
+    }
+#endif
 
     // Decide under m_lock; build and tear down pipelines outside it (see
     // BuildMeter()).
@@ -310,6 +326,21 @@ Json::Value AudioLevelMonitor::GetLevels() {
     Json::Value out(Json::objectValue);
     std::lock_guard<std::mutex> lk(m_lock);
     long long now = GetMonotonicTimeMS();
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+    if (DesktopAudioMixer::Enabled()) {
+        if (now > m_expiresMS) {
+            m_active.store(false);  // nobody has re-subscribed
+            return out;
+        }
+        auto levels = DesktopAudioGroups::Levels();
+        for (const auto& kv : m_wanted) {
+            auto it = levels.find(kv.first);
+            double db = it == levels.end() || it->second <= 0.0f ? METER_FLOOR_DB : 20.0 * std::log10(it->second);
+            out[kv.first] = (int)std::lround(std::clamp((db - METER_FLOOR_DB) / -METER_FLOOR_DB * 100.0, 0.0, 100.0));
+        }
+        return out;
+    }
+#endif
     for (const auto& kv : m_meters) {
         // A pipeline that has stopped reporting (device gone, node removed)
         // reads as silent rather than freezing at its last value.

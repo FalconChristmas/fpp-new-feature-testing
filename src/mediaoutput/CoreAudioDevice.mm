@@ -281,6 +281,30 @@ std::string DesktopAudioDevice::DefaultId() {
     return std::to_string(dev);
 }
 
+std::string DesktopAudioDevice::FromSavedId(const std::string& saved) {
+    @autoreleasepool {
+        CFStringRef uid = (__bridge CFStringRef)[NSString stringWithUTF8String:saved.c_str()];
+        AudioDeviceID dev = kAudioObjectUnknown;
+        AudioObjectPropertyAddress a = Address(kAudioHardwarePropertyTranslateUIDToDevice);
+        UInt32 size = sizeof(dev);
+        if (!uid || AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, sizeof(uid), &uid, &size, &dev) != noErr ||
+            dev == kAudioObjectUnknown || OutputStreams(dev).empty()) {
+            return "";
+        }
+        return std::to_string(dev);
+    }
+}
+
+std::string DesktopAudioDevice::SavedId(const std::string& id) {
+    @autoreleasepool {
+        CFStringRef uid = nullptr;
+        if (!Get((AudioDeviceID)strtoul(id.c_str(), nullptr, 10), kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, &uid) || !uid) {
+            return "";
+        }
+        return [(__bridge_transfer NSString*)uid UTF8String] ?: "";
+    }
+}
+
 void DesktopAudioDevice::Watch(void (*changed)()) {
     if (s_onChange.exchange(changed)) {
         return;
