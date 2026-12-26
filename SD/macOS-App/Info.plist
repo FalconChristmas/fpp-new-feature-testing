@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>FPP plays a microphone or line input when you add one to an input group.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>FPP talks to the controllers and other players on your network.</string>
 	<key>NSBonjourServices</key>

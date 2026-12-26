@@ -153,7 +153,8 @@ try {
     foreach ($e in -split 'appsink appsrc audioconvert audiorate audioresample audiotestsrc autoaudiosink wasapi2sink capsfilter tee queue volume
         decodebin uridecodebin playbin filesrc souphttpsrc videoconvert videoscale videoconvertscale videocrop videorate videotestsrc autovideosink
         d3d11videosink intervideosink intervideosrc errorignore qtdemux matroskademux avdec_h264 avdec_aac mpg123audiodec flacdec vorbisdec opusdec
-        jpegenc x264enc x265enc rtspsrc udpsrc udpsink rtph264depay rtph265depay rtpjpegdepay rtpmp2tdepay rtpvrawpay rtpL24pay') {
+        jpegenc x264enc x265enc rtspsrc udpsrc udpsink rtph264depay rtph265depay rtpjpegdepay rtpmp2tdepay rtpvrawpay rtpL24pay
+        opusenc rtpopuspay rtpopusdepay rtpjitterbuffer') {
         if ($e -notin $elements) { $bad += "GStreamer element $e" }
     }
     foreach ($c in @(@("$app\bin\ffmpeg.exe", '-version'), @("$app\bin\ffprobe.exe", '-version'), @("$app\bin\gm.exe", 'version'), @("$app\bin\jq.exe", '--version'),

@@ -139,6 +139,8 @@
 				"DesktopAudioGroups",
 				"DesktopInputMixing",
 				"DesktopRoutingMatrix",
+				"DesktopOpusRTPConfig",
+				"DesktopVBANConfig",
 				"PipeWireKeepOutputOpen",
 				"globalMediaOffset",
 				"AudioCardAliases"
@@ -1472,6 +1474,8 @@
 					"DesktopAudioGroups",
 					"DesktopInputMixing",
 					"DesktopRoutingMatrix",
+					"DesktopOpusRTPConfig",
+					"DesktopVBANConfig",
 					"PipeWireKeepOutputOpen"
 				]
 			}
@@ -1493,12 +1497,40 @@
 		"DesktopInputMixing": {
 			"name": "DesktopInputMixing",
 			"description": "Input Mixing",
-			"tip": "Group what FPP plays into input groups, each with its own volume and EQ, and choose which Audio Output Groups each one goes to.  With none, every output group plays everything.",
+			"tip": "Group what FPP plays, microphones, line inputs and streams from the network into input groups, each with its own volume and EQ, and choose which Audio Output Groups each one goes to.  With none, every output group plays everything.",
 			"type": "modal",
 			"modalUrl": "pipewire-input-mixing.php?modal=1",
 			"icon": "fas fa-sliders-h",
 			"buttonText": "Configure Input Mixing",
 			"modalTitle": "Input Mixing",
+			"platforms": [
+				"MacOS",
+				"Windows"
+			]
+		},
+		"DesktopOpusRTPConfig": {
+			"name": "DesktopOpusRTPConfig",
+			"description": "Opus RTP Audio Streaming",
+			"tip": "Compressed audio to and from other FPPs over WiFi or a wired network.  A stream it sends goes into an Audio Output Group like a sound card; one it receives goes into an input group.",
+			"type": "modal",
+			"modalUrl": "opus-rtp-config.php?modal=1",
+			"icon": "fas fa-wifi",
+			"buttonText": "Configure Opus RTP Streams",
+			"modalTitle": "Opus RTP Audio Streaming",
+			"platforms": [
+				"MacOS",
+				"Windows"
+			]
+		},
+		"DesktopVBANConfig": {
+			"name": "DesktopVBANConfig",
+			"description": "VBAN Audio Streaming",
+			"tip": "Uncompressed audio over the local network, to and from other FPPs, Voicemeeter and the VB-Audio tools.  A stream it sends goes into an Audio Output Group like a sound card; one it receives goes into an input group.",
+			"type": "modal",
+			"modalUrl": "vban-config.php?modal=1",
+			"icon": "fas fa-network-wired",
+			"buttonText": "Configure VBAN Streams",
+			"modalTitle": "VBAN Audio Streaming",
 			"platforms": [
 				"MacOS",
 				"Windows"

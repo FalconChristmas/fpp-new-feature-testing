@@ -492,6 +492,16 @@ function DesktopAudioRequest($path, $body = null)
     return $answer === false ? null : json_decode($answer, true);
 }
 
+// What DesktopAudioNodeStates() calls the source of an input group's member.
+function DesktopAudioSourceNode($member)
+{
+    $type = $member['type'] ?? '';
+    if ($type === 'fppd_stream') {
+        return !empty($member['sourceId']) ? $member['sourceId'] : 'fppd_stream_1';
+    }
+    return $type . ':' . ($type === 'capture' ? ($member['cardId'] ?? '') : intval($member['instanceId'] ?? 0));
+}
+
 // The state of each enabled group and card, and of each stream slot, by the
 // names their nodes have in a PipeWire graph.
 function DesktopAudioNodeStates()
@@ -505,6 +515,13 @@ function DesktopAudioNodeStates()
     $nodes = array();
     foreach (isset($answer['slots']) ? $answer['slots'] : array() as $slot) {
         $nodes[$slot['nodeName']] = $slot['status'] === 'playing' ? 'running' : 'idle';
+    }
+    foreach (array('opusrtp' => 'opus_rtp_receive', 'vban' => 'vban_receive', 'captures' => 'capture') as $kind => $type) {
+        foreach (isset($answer['live'][$kind]) ? $answer['live'][$kind] : array() as $stream) {
+            if (($stream['direction'] ?? '') !== 'send') {
+                $nodes[$type . ':' . ($stream['id'] ?? $stream['cardId'])] = $stream['running'] ? 'running' : 'idle';
+            }
+        }
     }
     $file = $settings['mediaDirectory'] . "/config/pipewire-audio-groups.json";
     $config = file_exists($file) ? json_decode(file_get_contents($file), true) : null;
@@ -531,8 +548,7 @@ function DesktopAudioNodeStates()
         }
         $state = 'idle';
         foreach (isset($group['members']) ? $group['members'] : array() as $member) {
-            $source = isset($member['sourceId']) ? $member['sourceId'] : 'fppd_stream_1';
-            if (($member['type'] ?? '') === 'fppd_stream' && ($nodes[$source] ?? '') === 'running') {
+            if (($nodes[DesktopAudioSourceNode($member)] ?? '') === 'running') {
                 $state = 'running';
             }
         }
@@ -552,13 +568,20 @@ function DesktopAudioEntityStates($nodes)
     foreach (isset($config['inputGroups']) ? $config['inputGroups'] : array() as $group) {
         $id = intval($group['id'] ?? 0);
         foreach (isset($group['members']) ? $group['members'] : array() as $i => $member) {
-            $entities["input:$id:$i"] = $nodes[$member['sourceId'] ?? 'fppd_stream_1'] ?? 'unknown';
+            $entities["input:$id:$i"] = $nodes[DesktopAudioSourceNode($member)] ?? 'unknown';
         }
         foreach (isset($group['outputs']) ? $group['outputs'] : array() as $out) {
             $entities["route:$id:" . intval($out)] = $nodes[InputGroupNodeName($group['name'] ?? 'Input Group')] ?? 'unknown';
         }
     }
     return $entities;
+}
+
+// The network streams fppd sends and receives itself: 'opusrtp' or 'vban'.
+function DesktopAudioStreams($kind)
+{
+    $answer = DesktopAudioRequest('');
+    return isset($answer['live'][$kind]) ? $answer['live'][$kind] : array();
 }
 
 function DesktopAudioLive($change)
@@ -1404,6 +1427,19 @@ function GetPipeWireAudioCards()
                 "channels" => 2,
                 "isDefault" => $device['default'],
             );
+        }
+        // The network streams it sends play like a card.
+        foreach (array('opusrtp' => ' (Opus RTP Send)', 'vban' => ' (VBAN Send)') as $kind => $label) {
+            foreach (isset($answer['live'][$kind]) ? $answer['live'][$kind] : array() as $stream) {
+                if ($stream['direction'] === 'send') {
+                    $cards[] = array(
+                        "cardId" => $kind . '_' . $stream['id'],
+                        "cardName" => $stream['name'] . $label,
+                        "channels" => 2,
+                        "isNetwork" => true,
+                    );
+                }
+            }
         }
         return json($cards);
     }
@@ -4945,7 +4981,22 @@ function GetPipeWireAudioSources()
 
     $sources = array();
     if (PlatformIsDesktopOS()) {
-        return json($sources); // the mixer there takes no live inputs
+        $answer = DesktopAudioRequest('');
+        $running = array();
+        foreach (isset($answer['live']['captures']) ? $answer['live']['captures'] : array() as $capture) {
+            $running[$capture['cardId']] = $capture['running'];
+        }
+        foreach (isset($answer['inputs']) ? $answer['inputs'] : array() as $input) {
+            $sources[] = array(
+                'name' => $input['cardId'],
+                'description' => $input['cardName'],
+                'nick' => $input['cardName'],
+                'cardId' => $input['cardId'],
+                'channels' => 2,
+                'state' => !empty($running[$input['cardId']]) ? 'running' : 'idle',
+            );
+        }
+        return json($sources);
     }
     $env = "PIPEWIRE_RUNTIME_DIR=/run/pipewire-fpp XDG_RUNTIME_DIR=/run/pipewire-fpp";
     $raw = shell_exec($SUDO . " " . $env . " pw-dump 2>/dev/null");
@@ -7870,6 +7921,10 @@ function SaveOpusRTPInstances()
 function ApplyOpusRTPInstances()
 {
     global $settings;
+    if (PlatformIsDesktopOS()) {
+        DesktopAudioReload();
+        return json(array("status" => "OK", "message" => "Opus RTP configuration applied"));
+    }
     $configFile = $settings['mediaDirectory'] . "/config/pipewire-opus-rtp-instances.json";
 
     if (!file_exists($configFile)) {
@@ -7904,6 +7959,26 @@ function ApplyOpusRTPInstances()
 // GET /api/pipewire/opusrtp/status
 function GetOpusRTPStatus()
 {
+    if (PlatformIsDesktopOS()) {
+        $pipelines = array();
+        foreach (DesktopAudioStreams('opusrtp') as $stream) {
+            $send = $stream['direction'] === 'send';
+            $pipeline = array(
+                "instanceId" => $stream['id'],
+                "name" => $stream['name'],
+                "mode" => $stream['direction'],
+                "running" => $stream['running'],
+            );
+            if (isset($stream['error'])) {
+                $pipeline['error'] = $stream['error'];
+            } elseif (!$stream['running']) {
+                $pipeline['waitingForSource'] = true;
+                $pipeline['note'] = $send ? 'Sends while something plays in its Audio Output Group' : 'Waiting for a stream to arrive';
+            }
+            $pipelines[] = $pipeline;
+        }
+        return json(array("pipelines" => $pipelines, "active" => count($pipelines) > 0));
+    }
     $result = @file_get_contents('http://localhost:32322/opusrtp/status');
 
     if ($result !== false) {
@@ -8299,6 +8374,10 @@ function GenerateVBANConfig($instances)
 function ApplyVBANInstances($skipRestart = false)
 {
     global $settings, $SUDO;
+    if (PlatformIsDesktopOS()) {
+        DesktopAudioReload();
+        return json(array("status" => "OK", "message" => "VBAN configuration applied"));
+    }
 
     $configFile = $settings['mediaDirectory'] . "/config/pipewire-vban-instances.json";
     $confPath = "/etc/pipewire/pipewire.conf.d/94-fpp-vban.conf";
@@ -8385,7 +8464,21 @@ function GetVBANStatus()
         return json($result);
     }
 
-    $nodes = GetPipeWireNodeMap();
+    $desktop = PlatformIsDesktopOS();
+    $details = array();
+    if ($desktop) {
+        $nodes = array();
+        foreach (DesktopAudioStreams('vban') as $stream) {
+            $nodeName = VBANNodeName($stream['name'], $stream['direction'] === 'send' ? 'send' : 'recv');
+            if ($stream['running']) {
+                $nodes[$nodeName] = 'running';
+            } elseif (isset($stream['error'])) {
+                $details[$nodeName] = $stream['error'];
+            }
+        }
+    } else {
+        $nodes = GetPipeWireNodeMap();
+    }
 
     foreach ($data['instances'] as $inst) {
         $mode = isset($inst['mode']) ? $inst['mode'] : 'receive';
@@ -8418,9 +8511,11 @@ function GetVBANStatus()
                     ? ''
                     : (empty($inst['enabled'])
                         ? 'Instance is disabled'
-                        : ($dir === 'recv'
+                        : ($details[$nodeName] ?? ($dir === 'recv'
                             ? 'Waiting for a matching VBAN stream to arrive'
-                            : 'Sender not started - check the PipeWire conf was applied'))
+                            : ($desktop
+                                ? 'Sends while something plays in its Audio Output Group'
+                                : 'Sender not started - check the PipeWire conf was applied'))))
             );
         }
 

@@ -202,6 +202,12 @@ fpp_program(fppd
     mediaoutput/AudioSourceRegistry.cpp
     mediaoutput/DesktopAudioGroups.cpp
     mediaoutput/DesktopAudioMixer.cpp
+    mediaoutput/DesktopLiveAudio.cpp
+    mediaoutput/DesktopLiveInput.cpp
+    mediaoutput/DesktopOpus.cpp
+    mediaoutput/DesktopPacedDevice.cpp
+    mediaoutput/DesktopResampler.cpp
+    mediaoutput/DesktopVban.cpp
     mediaoutput/DesktopOutputStream.cpp
     mediaoutput/DrmCards.cpp
     mediaoutput/GStreamerOut.cpp

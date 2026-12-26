@@ -331,12 +331,10 @@
                                 <?= $desktopAudio ? 'audio' : 'PipeWire' ?> status...</span>
                         </div>
                         <div class="toolbar-right">
-                            <?php if (!$desktopAudio) { ?>
                             <button class="buttons btn-outline-secondary btn-sm" onclick="RefreshSources()"
-                                title="Refresh capture device list">
+                                title="Refresh <?= $desktopAudio ? 'the list of microphones and line inputs' : 'capture device list' ?>">
                                 <i class="fas fa-redo"></i> Refresh Sources
                             </button>
-                            <?php } ?>
                             <button class="buttons btn-outline-success btn-group-action waitsForLoad" disabled onclick="AddInputGroup()">
                                 <i class="fas fa-plus"></i> Add Input Group
                             </button>
@@ -458,15 +456,15 @@
             $('.waitsForLoad').prop('disabled', true);
             // Load all data in parallel
             var p1 = $.get('/api/pipewire/audio/input-groups');
-            // A computer has none of the live inputs' lists.
-            var live = function (url) { return desktopAudio ? [null] : $.get(url); };
-            var p2 = live('/api/pipewire/audio/sources');
+            // A computer has none of the lists only an appliance's inputs need.
+            var appliance = function (url) { return desktopAudio ? [null] : $.get(url); };
+            var p2 = $.get('/api/pipewire/audio/sources');
             var p3 = $.get('/api/pipewire/audio/groups');
-            var p4 = live('/api/pipewire/aes67/instances');
-            var p5 = live('/api/pipewire/video/input-sources');
-            var p6 = live('/api/pipewire/opusrtp/instances');
-            var p7 = live('/api/pipewire/audio/plugin-sources');
-            var p8 = live('/api/pipewire/vban/instances');
+            var p4 = appliance('/api/pipewire/aes67/instances');
+            var p5 = appliance('/api/pipewire/video/input-sources');
+            var p6 = $.get('/api/pipewire/opusrtp/instances');
+            var p7 = appliance('/api/pipewire/audio/plugin-sources');
+            var p8 = $.get('/api/pipewire/vban/instances');
 
             $.when(p1, p2, p3, p4, p5, p6, p7, p8).done(function (r1, r2, r3, r4, r5, r6, r7, r8) {
                 inputGroups = r1[0];
@@ -710,13 +708,14 @@
             html += '<td><select class="form-select form-select-sm" style="width:auto;" ' +
                 'onchange="UpdateMemberField(' + groupIdx + ',' + memberIdx + ',\'type\',this.value); RenderAll();">';
             var types = {
-                fppd_stream: 'fppd Stream', capture: 'ALSA Capture', pw_source: 'PipeWire Source',
+                fppd_stream: 'fppd Stream', capture: desktopAudio ? 'Microphone / Line In' : 'ALSA Capture', pw_source: 'PipeWire Source',
                 aes67_receive: 'AES67 Receive', opus_rtp_receive: 'Opus RTP Receive', vban_receive: 'VBAN Receive'
             };
+            var desktopTypes = ['fppd_stream', 'capture', 'opus_rtp_receive', 'vban_receive'];
             Object.keys(types).forEach(function (t) {
-                // A computer mixes only what FPP plays.  A source of another
-                // kind, from a Pi's backup, stays as it is, and silent.
-                if (!desktopAudio || t === 'fppd_stream' || t === type) {
+                // A source of a kind a computer doesn't have, from a Pi's
+                // backup, stays as it is, and silent.
+                if (!desktopAudio || desktopTypes.indexOf(t) !== -1 || t === type) {
                     html += '<option value="' + t + '"' + (type === t ? ' selected' : '') + '>' + types[t] + '</option>';
                 }
             });
@@ -724,7 +723,7 @@
 
             // Source selector
             html += '<td>';
-            if (desktopAudio && type !== 'fppd_stream') {
+            if (desktopAudio && desktopTypes.indexOf(type) === -1) {
                 html += '<span class="text-body-secondary small">Not available on this computer</span>';
             } else if (type === 'fppd_stream') {
                 var curSrc = mbr.sourceId || 'fppd_stream_1';
@@ -739,14 +738,14 @@
             } else if (type === 'capture') {
                 html += '<select class="form-select form-select-sm" style="width:auto;" ' +
                     'onchange="SelectCaptureDevice(' + groupIdx + ',' + memberIdx + ',this.value); RenderAll();">';
-                html += '<option value="">-- Select capture device --</option>';
+                html += '<option value="">-- Select ' + (desktopAudio ? 'input' : 'capture device') + ' --</option>';
                 availableSources.forEach(function (src) {
                     var sel = (mbr.cardId === src.cardId) ? ' selected' : '';
                     var stateClass = src.state === 'running' ? 'state-running' :
                         (src.state === 'idle' ? 'state-idle' : 'state-disconnected');
                     html += '<option value="' + EscapeAttr(src.cardId) + '"' + sel + '>' +
                         EscapeHtml(src.description || src.name) +
-                        ' (' + src.channels + 'ch)</option>';
+                        (desktopAudio ? '' : ' (' + src.channels + 'ch)') + '</option>';
                 });
                 html += '</select>';
 
@@ -758,15 +757,17 @@
                         var stateClass = stateLabel === 'running' ? 'state-running' :
                             (stateLabel === 'idle' ? 'state-idle' : 'state-disconnected');
                         html += '<span class="source-state-badge ' + stateClass + '">' + stateLabel + '</span>';
-                        html += '<div class="source-info">' + matchedSrc.channels + 'ch, ' +
-                            matchedSrc.sampleRate + ' Hz</div>';
+                        if (!desktopAudio) {
+                            html += '<div class="source-info">' + matchedSrc.channels + 'ch, ' +
+                                matchedSrc.sampleRate + ' Hz</div>';
+                        }
                     } else {
                         html += '<span class="source-state-badge state-disconnected">disconnected</span>';
                     }
 
                     // Channel mapping selector (when source channels != group channels)
                     var srcChannels = matchedSrc ? matchedSrc.channels : 0;
-                    if (srcChannels > 0 && srcChannels !== groupChannels) {
+                    if (!desktopAudio && srcChannels > 0 && srcChannels !== groupChannels) {
                         html += RenderChannelMapping(groupIdx, memberIdx, mbr, srcChannels, groupChannels);
                     }
                 }

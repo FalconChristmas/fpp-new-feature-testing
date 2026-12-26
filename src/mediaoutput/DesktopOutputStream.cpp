@@ -112,7 +112,6 @@ void DesktopOutputStream::MixPull(float* stereo, uint32_t frames, int64_t device
 bool DesktopOutputStream::DisciplineClock() {
     // Called on every pass of the worker, with no lock held.
     DesktopAudioMixer& mixer = DesktopAudioMixer::Instance();
-    mixer.Service();
 
     std::unique_lock<std::mutex> lock(m_lock);
     if (!m_clock || m_state != State::Ready) {

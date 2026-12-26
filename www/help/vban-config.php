@@ -4,7 +4,17 @@ network. It is the protocol Voicemeeter, VBAN Talkie and the other VB-Audio tool
 speak, which makes it the simplest way to get audio from a Windows or macOS
 desktop into FPP — or to send FPP's audio back the other way.</p>
 
-<p>Each stream you configure here becomes a node in FPP's PipeWire audio graph:</p>
+<p><b>On a Mac or Windows computer</b> VBAN needs the <b>FPP Audio Mixer</b>
+(Settings &rarr; Audio/Video) instead of PipeWire. Add a stream it receives to an
+input group on the <b>Input Mixing</b> page, and one it sends to an <b>Audio Output
+Group</b>, like a sound card. <b>Save &amp; Apply</b> takes effect at once, without
+a restart. A receiver puts late packets back in order, and keeps a little more in
+hand each time the sound runs out, so if it breaks up, raise the <b>Jitter
+Buffer</b>. A stream is <b>Live</b> while sound arrives, or while its output group
+plays. Windows Firewall must let FPP in; the installer offers to set that up.</p>
+
+<p>On other FPPs, each stream you configure here becomes a node in FPP's PipeWire
+audio graph:</p>
 <ul>
     <li>A <b>receive</b> stream appears as an audio source. Use it as a member on
         the <b>Input Mixing</b> page to route it to any output group, and pick it as

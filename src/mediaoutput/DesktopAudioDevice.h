@@ -18,6 +18,8 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 class DesktopAudioDevice {
 public:
@@ -56,4 +58,27 @@ public:
     virtual uint64_t Overloads() const = 0;
     // From handing a sample over to hearing it, as reported (for the log).
     virtual double LatencyMs() const = 0;
+};
+
+// An audio input device: a microphone, or a line in.
+class DesktopAudioCapture {
+public:
+    // `frames` more of what it hears, interleaved stereo, on a thread of the
+    // device's.  The last came in at `ns` (CLOCK_MONOTONIC).
+    using CaptureFn = void (*)(void* ctx, const float* stereo, uint32_t frames, int rate, int64_t ns);
+
+    // Stops it.  The CaptureFn is not running, and won't, once this returns.
+    virtual ~DesktopAudioCapture() = default;
+
+    // The device with this saved id, not started yet.  Null, and why in *error,
+    // if it can't be used.
+    static std::unique_ptr<DesktopAudioCapture> Open(const std::string& savedId, CaptureFn fn, void* ctx, std::string* error);
+    // The connected ones: saved id and name, the computer's default first.
+    static std::vector<std::pair<std::string, std::string>> List();
+
+    virtual bool Start(std::string* error) = 0;
+    virtual const std::string& Name() const = 0;
+    virtual int Rate() const = 0;
+    // Still connected and in the format it was opened with.
+    virtual bool StillGood() = 0;
 };

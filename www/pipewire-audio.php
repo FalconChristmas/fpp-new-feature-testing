@@ -1055,7 +1055,7 @@
                 if (card.isAES67) continue;
                 if (card.cardId in usedCards) continue;
                 var sel = (card.cardId === selectedCardId) ? ' selected' : '';
-                var label = EscapeHtml(card.cardName);
+                var label = (card.isNetwork ? '\u{1F310} ' : '') + EscapeHtml(card.cardName);
                 // On macOS and Windows an id is only good for telling namesakes apart.
                 if (!desktopAudio || availableCards.some(function (c) { return c.cardId !== card.cardId && c.cardName === card.cardName; })) {
                     label += ' [' + EscapeHtml(card.cardId) + ']';

@@ -96,6 +96,7 @@ extern std::atomic_int fppdStopSignalsReady;
 #include "mediaoutput/AudioLevelMonitor.h"
 #ifdef HAS_DESKTOP_AUDIO_MIXER
 #include "mediaoutput/DesktopAudioGroups.h"
+#include "mediaoutput/DesktopLiveAudio.h"
 #include "mediaoutput/DesktopAudioMixer.h"
 #endif
 #include "mediaoutput/MediaOutputBase.h"
@@ -1654,6 +1655,8 @@ HttpResponsePtr PlayerResource::render_GET(const HttpRequestPtr& req) {
         result["enabled"] = DesktopAudioMixer::Enabled();
         result["devices"] = DesktopAudioGroups::Devices();
         result["playing"] = DesktopAudioGroups::Status();
+        result["inputs"] = DesktopLiveAudio::Captures();
+        result["live"] = DesktopLiveAudio::Status();
         result["slots"] = StreamSlotManager::Instance().GetAllSlotsStatus();
         SetOKResult(result, "");
 #endif

@@ -657,6 +657,17 @@ function RemotePeerResolve($host)
  */
 function ListNetworkLinkNames()
 {
+    if (PlatformIsDesktopOS()) {
+        // Those with an IPv4 address: a computer has many more that nothing is on.
+        return array_keys(array_filter(InterfaceAddresses(), function ($info) {
+            foreach ($info['unicast'] ?? array() as $addr) {
+                if (($addr['family'] ?? 0) == 2 && strpos($addr['address'] ?? '127.', '127.') !== 0) {
+                    return true;
+                }
+            }
+            return false;
+        }));
+    }
     $names = array();
     $output = array();
     exec("ip -o link show | awk -F': ' '{print \$2}'", $output, $rc);

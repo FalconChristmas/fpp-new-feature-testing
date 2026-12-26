@@ -30,6 +30,7 @@
 #include "settings.h"
 
 #include "AudioOutputStream.h"
+#include "DesktopPacedDevice.h"
 
 namespace {
 // How often the open device is looked at when nothing says it changed.
@@ -37,13 +38,6 @@ constexpr uint64_t kCheckMs = 1000;
 // After a device couldn't be opened, or stopped taking samples.
 constexpr uint64_t kRetryMs = 5000;
 constexpr uint64_t kStalledMs = 2000;
-// The resampler: a Kaiser-windowed sinc this many frames long (longer by as
-// much as the device is slower), between this many phases of which it
-// interpolates.
-constexpr int kTaps = 32;
-constexpr int kPhases = 256;
-constexpr double kBeta = 8.0;
-
 // Holding a device to the reference: what it is off by is smoothed over the
 // first time and made up over the second (seconds), at no more than this speed.
 constexpr double kSmoothS = 0.5;
@@ -81,53 +75,18 @@ int64_t MonoNs() {
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-// Takes the samples when there is no device, at the pace of the system clock.
-class TimerDevice : public DesktopAudioDevice {
+// Takes the samples when there is no device.
+class TimerDevice : public DesktopPacedDevice {
 public:
     TimerDevice(RenderFn render, void* ctx) :
-        m_render(render), m_ctx(ctx) {
+        DesktopPacedDevice("", "(no device)", DesktopAudioMixer::RATE, DesktopAudioMixer::RATE / 100, render, ctx) {
     }
-    bool Start(std::string*) override {
-        m_thread = std::thread([this] {
-            SetThreadName("FPP-NoAudio");
-            constexpr int64_t kPeriodNs = 10000000;
-            constexpr uint32_t kFrames = DesktopAudioMixer::RATE / 100;
-            std::vector<float> block(kFrames * 2);
-            int64_t next = MonoNs();
-            while (!m_stop) {
-                m_render(m_ctx, block.data(), kFrames, next + kPeriodNs, next + kPeriodNs);
-                next += kPeriodNs;
-                int64_t wait = next - MonoNs();
-                if (wait > 0) {
-                    std::this_thread::sleep_for(std::chrono::nanoseconds(wait));
-                } else if (wait < -50 * kPeriodNs) {
-                    next = MonoNs();  // the computer slept
-                }
-            }
-        });
-        return true;
-    }
-    ~TimerDevice() override {
-        m_stop = true;
-        if (m_thread.joinable()) {
-            m_thread.join();
-        }
-    }
-    const std::string& Id() const override { return m_id; }
-    const std::string& Name() const override { return m_name; }
-    int Rate() const override { return DesktopAudioMixer::RATE; }
-    bool StillGood() override { return true; }
-    uint64_t Overloads() const override { return 0; }
-    double LatencyMs() const override { return 0.0; }
+    ~TimerDevice() override { Stop(); }
 
 private:
-    const RenderFn m_render;
-    void* const m_ctx;
-    const std::string m_id;
-    const std::string m_name = "(no device)";
-    std::atomic<bool> m_stop{ false };
-    std::thread m_thread;
+    void Send(const float*, uint32_t) override {}
 };
+
 // The cookbook filters (R. Bristow-Johnson), as b0 b1 b2 a1 a2 over a0.
 std::array<double, 5> Biquad(const DesktopAudioMixer::Band& band, int rate) {
     using Filter = DesktopAudioMixer::Filter;
@@ -196,6 +155,9 @@ DesktopAudioMixer::DesktopAudioMixer() :
     for (auto& out : m_outputs) {
         out.mixer = this;
     }
+    for (int slot = FIRST_LIVE; slot < SLOTS; slot++) {
+        m_direct[slot].target = 0.0f;
+    }
     DesktopAudioDevice::Watch([] {
         s_changed = true;
         AudioOutputStream::WakeWorker();
@@ -210,6 +172,11 @@ void DesktopAudioMixer::WaitNotRendering(const Output& out) {
     while (out.rendering.load()) {
         std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
+}
+
+void DesktopAudioMixer::Refresh() {
+    s_changed = true;
+    AudioOutputStream::WakeWorker();
 }
 
 void DesktopAudioMixer::AddSource(int slot, Source* source) {
@@ -229,8 +196,7 @@ void DesktopAudioMixer::Configure(std::vector<Member> members, Routing routing) 
         m_config = std::move(members);
         m_routing = std::move(routing);
     }
-    s_changed = true;
-    AudioOutputStream::WakeWorker();
+    Refresh();
 }
 
 // ---------------------------------------------------------------------------
@@ -244,9 +210,15 @@ std::vector<DesktopAudioMixer::Want> DesktopAudioMixer::Wanted() {
     }
     std::vector<Want> wants;
     std::vector<std::string> warnings;
+    bool missingLinks = false;
     for (auto& m : members) {
-        std::string id = DesktopAudioDevice::FromSavedId(m.card);
+        const bool link = m_links && m_links->Owns(m.card);
+        std::string id = link ? m_links->FromSavedId(m.card) : DesktopAudioDevice::FromSavedId(m.card);
         if (id.empty()) {
+            if (link) {
+                missingLinks = true;  // turned off on its own page
+                continue;
+            }
             std::string text = "Audio output device '" + (m.name.empty() ? m.card : m.name) + "' is not connected.";
             if (std::find(warnings.begin(), warnings.end(), text) == warnings.end()) {
                 warnings.push_back(text);
@@ -266,6 +238,9 @@ std::vector<DesktopAudioMixer::Want> DesktopAudioMixer::Wanted() {
         }
         if (!id.empty()) {
             wants.push_back({ id, { Member{} } });
+            if (missingLinks && warnings.empty()) {
+                LogDebug(VB_MEDIAOUT, "Audio mixer: the network streams the output groups play to are off; using the default output\n");
+            }
             for (auto& text : warnings) {
                 text += " The sound plays on this computer's default output instead.";
             }
@@ -516,7 +491,7 @@ bool DesktopAudioMixer::OpenOutput(const std::string& id, std::string* error) {
         return false;
     }
     Output& out = *it;
-    auto device = DesktopAudioDevice::Open(id, Render, &out, error);
+    auto device = m_links && m_links->Owns(id) ? m_links->Open(id, Render, &out, error) : DesktopAudioDevice::Open(id, Render, &out, error);
     if (!device) {
         return false;
     }
@@ -527,6 +502,7 @@ bool DesktopAudioMixer::OpenOutput(const std::string& id, std::string* error) {
         out.id = id;
     }
     out.timer = false;
+    out.link = m_links && m_links->Owns(id);
     out.openedMs = NowMs();
     return true;
 }
@@ -540,6 +516,7 @@ void DesktopAudioMixer::OpenTimer() {
         out.id.clear();
     }
     out.timer = true;
+    out.link = false;
     out.openedMs = NowMs();
     SetFeeds(out, { Member{} });
     out.device->Start(nullptr);
@@ -600,16 +577,22 @@ void DesktopAudioMixer::Reconcile() {
         }
         return nullptr;
     };
+    // A sound card before a network stream, which has no clock of its own.
+    auto best = [&]() -> Output* {
+        Output* found = nullptr;
+        for (auto& w : wants) {
+            Output* out = usable(w.id);
+            if (out && (!found || (found->link && !out->link))) {
+                found = out;
+            }
+        }
+        return found;
+    };
     auto pickReference = [&] {
         Output* ref = m_reference.load();
-        if (ref && !ref->timer && wanted(*ref)) {
-            return;
-        }
-        for (auto& w : wants) {
-            if (Output* out = usable(w.id)) {
-                SetReference(out);
-                return;
-            }
+        Output* out = best();
+        if (out && !(ref && !ref->timer && wanted(*ref) && (!ref->link || out->link))) {
+            SetReference(out);
         }
     };
 
@@ -751,6 +734,7 @@ void DesktopAudioMixer::Service() {
 }
 
 void DesktopAudioMixer::Shutdown() {
+    m_links = nullptr;
     CloseAll("fppd shutting down");
 }
 
@@ -903,6 +887,9 @@ void DesktopAudioMixer::Mix(int64_t at, uint32_t frames, int64_t deviceNs, int64
             }
             float* to = mix->ring.data() + offset;
             if (mix->key.empty()) {
+                if (slot >= FIRST_LIVE) {
+                    continue;
+                }
                 for (size_t i = 0; i < samples; i++) {
                     to[i] += m_scratch[i];
                 }
@@ -1030,9 +1017,8 @@ double DesktopAudioMixer::Follow(Output& out, uint32_t frames, int64_t nowNs, in
 void DesktopAudioMixer::Read(Output& out, const float* ring, float* stereo, uint32_t frames, double pos, double step, bool* missing) {
     const int64_t first = (int64_t)std::floor(pos);
     const bool plain = step == 1.0 && pos == (double)first;
-    const int taps = out.taps, half = taps / 2;
-    const int64_t from = plain ? first : first - (half - 1);
-    const int64_t span = plain ? frames : (int64_t)((pos - first) + (frames - 1) * step) + taps;
+    const int64_t from = plain ? first : first - out.resampler.Before();
+    const int64_t span = plain ? frames : out.resampler.Span(pos - first, step, frames);
     // The ring's oldest part is being written over.
     const int64_t head = m_head.load(std::memory_order_acquire), oldest = head - RING + RING / 8;
     float* x = plain ? stereo : out.span.data();
@@ -1052,27 +1038,8 @@ void DesktopAudioMixer::Read(Output& out, const float* ring, float* stereo, uint
         std::memset(x + done * 2, 0, (size_t)n * 2 * sizeof(float));
         done += n;
     }
-    if (plain) {
-        return;
-    }
-    const double start = pos - first;
-    for (uint32_t f = 0; f < frames; f++) {
-        double p = start + f * step;
-        uint32_t i = (uint32_t)p;
-        double phase = (p - i) * kPhases;
-        int ph = std::min((int)phase, kPhases - 1);
-        float fr = (float)(phase - ph);
-        const float* c0 = out.table.data() + (size_t)ph * taps;
-        const float* c1 = c0 + taps;
-        const float* y = x + (size_t)i * 2;
-        float l = 0.0f, r = 0.0f;
-        for (int k = 0; k < taps; k++) {
-            float c = c0[k] + fr * (c1[k] - c0[k]);
-            l += c * y[2 * k];
-            r += c * y[2 * k + 1];
-        }
-        stereo[2 * f] = l;
-        stereo[2 * f + 1] = r;
+    if (!plain) {
+        out.resampler.Run(x, pos - first, step, stereo, frames);
     }
 }
 
@@ -1236,7 +1203,7 @@ void DesktopAudioMixer::RenderOutput(Output& out, float* stereo, uint32_t frames
             m_leadFrames = std::max(m_leadFrames, lead * RATE / 1000000000);
         }
         const bool plain = step == 1.0 && out.pos == std::floor(out.pos);
-        int64_t need = plain ? (int64_t)out.pos + frames : (int64_t)(out.pos + (frames - 1) * step) + out.taps / 2 + 1;
+        int64_t need = plain ? (int64_t)out.pos + frames : (int64_t)(out.pos + (frames - 1) * step) + out.resampler.Taps() / 2 + 1;
         MixUpTo(need + m_leadFrames, out.pos, deviceNs, heardNs);
         for (auto& other : m_outputs) {
             if (&other == &out || other.reachNs.load()) {
@@ -1292,36 +1259,8 @@ void DesktopAudioMixer::PrepareOutput(Output& out, int deviceRate) {
     out.dropouts = 0;
     out.lossesSeen = 0;
     out.nominal = (double)RATE / deviceRate;
-    out.taps = kTaps * (int)std::ceil(std::max(1.0, out.nominal));
-    const int taps = out.taps, half = taps / 2;
-    out.span.assign(((size_t)(BLOCK * out.nominal * 1.01) + taps + 8) * 2, 0.0f);
     out.part.assign(BLOCK * 2, 0.0f);
     out.old.assign(BLOCK * 2, 0.0f);
-    // What a slower device can't carry has to go, or it folds back.
-    const double cutoff = std::min(1.0, 1.0 / out.nominal);
-    auto bessel0 = [](double x) {
-        double sum = 1.0, term = 1.0;
-        for (int k = 1; k < 40; k++) {
-            term *= (x / (2 * k)) * (x / (2 * k));
-            sum += term;
-        }
-        return sum;
-    };
-    out.table.assign((size_t)(kPhases + 1) * taps, 0.0f);
-    std::vector<double> row(taps);
-    for (int ph = 0; ph <= kPhases; ph++) {
-        double frac = (double)ph / kPhases, sum = 0.0;
-        for (int k = 0; k < taps; k++) {
-            // Tap k reads mixed frame i + k - (half - 1).
-            double x = (double)(k - (half - 1)) - frac;
-            double a = M_PI * x * cutoff;
-            double r = x / half;
-            double w = std::fabs(r) >= 1.0 ? 0.0 : bessel0(kBeta * std::sqrt(1.0 - r * r)) / bessel0(kBeta);
-            row[k] = (x == 0.0 ? 1.0 : std::sin(a) / a) * w;
-            sum += row[k];
-        }
-        for (int k = 0; k < taps; k++) {
-            out.table[(size_t)ph * taps + k] = (float)(row[k] / sum);
-        }
-    }
+    out.resampler.Prepare(out.nominal);
+    out.span.assign(((size_t)(BLOCK * out.nominal * 1.01) + out.resampler.Taps() + 8) * 2, 0.0f);
 }

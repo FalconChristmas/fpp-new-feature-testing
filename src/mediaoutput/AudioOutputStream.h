@@ -64,6 +64,8 @@ public:
 
     // Have the worker look at the streams now.
     static void WakeWorker();
+    // Have it run although no slot has a stream yet.
+    static void StartWorker();
 
     // The fixed format every stream carries, as caps fields to append to
     // "audio/x-raw" (",format=F32LE,rate=...,channels=2,layout=interleaved").

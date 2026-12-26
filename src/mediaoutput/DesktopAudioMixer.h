@@ -11,6 +11,7 @@
  * included LICENSE.LGPL file.
  */
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -22,6 +23,7 @@
 #include <vector>
 
 #include "DesktopAudioDevice.h"
+#include "DesktopResampler.h"
 #include "StreamSlotManager.h"
 
 // The device AudioOutput names, as the sink wants it: empty for the default
@@ -83,7 +85,12 @@ public:
                       Right,
                       Both,
                       None };
-    static constexpr int SLOTS = StreamSlotManager::MAX_SLOTS + 1;  // they count from 1
+    // Slots 1 to MAX_SLOTS are the media streams'.  From FIRST_LIVE on are live
+    // inputs: sound that comes in from outside, which only plays where an input
+    // group sends it.
+    static constexpr int FIRST_LIVE = StreamSlotManager::MAX_SLOTS + 1;
+    static constexpr int MAX_LIVE = 16;
+    static constexpr int SLOTS = FIRST_LIVE + MAX_LIVE;
     // An input group: slots' sound together, and the output groups it goes to.
     struct Bus {
         std::string key;    // which one this is, across Configure() calls
@@ -98,8 +105,8 @@ public:
     struct Routing {
         std::vector<Bus> buses;
         // The slots every output group plays, whatever the buses do.
-        std::array<bool, SLOTS> direct;
-        Routing() { direct.fill(true); }
+        std::array<bool, SLOTS> direct{};
+        Routing() { std::fill_n(direct.begin(), FIRST_LIVE, true); }
     };
     // An output group's member: a card, and how it plays the group.
     struct Member {
@@ -114,9 +121,25 @@ public:
         std::string meter;  // what PeakLevels() calls it
     };
 
+    // Outputs besides the computer's devices: streams it sends over the network.
+    class Links {
+    public:
+        // Is this card, saved id or Open()'s id one of them?
+        virtual bool Owns(const std::string& id) const = 0;
+        // As DesktopAudioDevice's.  The id changes when what it is set to does.
+        virtual std::string FromSavedId(const std::string& saved) = 0;
+        virtual std::unique_ptr<DesktopAudioDevice> Open(const std::string& id, DesktopAudioDevice::RenderFn render, void* ctx, std::string* error) = 0;
+
+    protected:
+        ~Links() = default;
+    };
+
     static DesktopAudioMixer& Instance();
     // The DesktopAudioMixer setting, as it was when fppd started.
     static bool Enabled();
+
+    // Before anything plays.
+    void SetLinks(Links* links) { m_links = links; }
 
     // ---- On the worker thread (Shutdown(): once that has ended).
 
@@ -132,6 +155,8 @@ public:
     void AddSource(int slot, Source* source);
     // MixPull() is not running, and won't, once this returns.
     void RemoveSource(int slot);
+    // Have the worker look at the devices and links again soon.
+    void Refresh();
     // FPP's volume, as a gain.
     void SetGain(double gain) { m_gain.store((float)gain, std::memory_order_relaxed); }
     // Which cards play, and what.  Only what differs from the last call
@@ -264,6 +289,7 @@ private:
         std::unique_ptr<const Feeds> ownFeeds;
         std::string id;
         bool timer = false;
+        bool link = false;
         uint64_t openedMs = 0;
         uint64_t lossesSeen = 0;
 
@@ -276,8 +302,7 @@ private:
         int farOff = 0;                    // blocks in a row
         int64_t lastReachNs = 0;
         float curGain = 1.0f;
-        int taps = 0;                      // length of the resampling filter
-        std::vector<float> table;
+        DesktopResampler resampler;
         std::vector<float> span;           // the piece of the mix being resampled
         std::vector<float> part;           // one feed's sound
         std::vector<float> old;            // the same from where it fades over from
@@ -345,6 +370,7 @@ private:
     bool ReadLine(double* frame, int64_t* ns, int64_t* heardNs, uint32_t* device) const;
 
     // Worker thread.
+    Links* m_links = nullptr;
     uint64_t m_lastCheckMs = 0;
     std::map<std::string, std::pair<uint64_t, uint64_t>> m_failed;  // id: when it did, when to retry
     std::vector<std::string> m_warnings;

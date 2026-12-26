@@ -86,6 +86,25 @@ int64_t MonoNs() {
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
+std::string NameOf(IMMDevice* device) {
+    std::string found;
+    ComPtr<IPropertyStore> properties;
+    PROPVARIANT name;
+    PropVariantInit(&name);
+    if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &properties)) &&
+        SUCCEEDED(properties->GetValue(PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR) {
+        found = Utf8(name.pwszVal);
+    }
+    PropVariantClear(&name);
+    return found;
+}
+
+bool IsFloat(const WAVEFORMATEX* f) {
+    return f->wBitsPerSample == 32 &&
+           (f->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+            (f->wFormatTag == WAVE_FORMAT_EXTENSIBLE && IsEqualGUID(((const WAVEFORMATEXTENSIBLE*)f)->SubFormat, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)));
+}
+
 class WasapiDevice : public DesktopAudioDevice {
 public:
     WasapiDevice(const std::string& id, RenderFn render, void* ctx) :
@@ -117,14 +136,7 @@ public:
             *error = "it is not connected";
             return false;
         }
-        ComPtr<IPropertyStore> properties;
-        PROPVARIANT name;
-        PropVariantInit(&name);
-        if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &properties)) &&
-            SUCCEEDED(properties->GetValue(PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR) {
-            m_name = Utf8(name.pwszVal);
-        }
-        PropVariantClear(&name);
+        m_name = NameOf(device.Get());
 
         HRESULT hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)m_client.GetAddressOf());
         if (FAILED(hr)) {
@@ -137,14 +149,10 @@ public:
             *error = Failed("it has no format", hr);
             return false;
         }
-        bool isFloat = f->wFormatTag == WAVE_FORMAT_IEEE_FLOAT;
-        if (f->wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
-            isFloat = IsEqualGUID(((WAVEFORMATEXTENSIBLE*)f)->SubFormat, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
-        }
         m_rate = (int)f->nSamplesPerSec;
         // Front left and right come first, whatever others there are.
         m_channels = f->nChannels;
-        if (!isFloat || f->wBitsPerSample != 32 || !m_channels || m_rate < 8000 || m_rate > 384000) {
+        if (!IsFloat(f) || !m_channels || m_rate < 8000 || m_rate > 384000) {
             *error = "it takes no plain audio";
             CoTaskMemFree(f);
             return false;
@@ -310,6 +318,155 @@ private:
     std::atomic<bool> m_stop{ false };
 };
 
+class WasapiCapture : public DesktopAudioCapture {
+public:
+    WasapiCapture(CaptureFn fn, void* ctx) :
+        m_fn(fn), m_ctx(ctx) {
+    }
+    ~WasapiCapture() override {
+        m_stop = true;
+        if (m_wake) {
+            SetEvent(m_wake);
+        }
+        if (m_thread.joinable()) {
+            m_thread.join();
+        }
+        if (m_client) {
+            m_client->Stop();
+        }
+        m_in.Reset();
+        m_client.Reset();
+        if (m_wake) {
+            CloseHandle(m_wake);
+        }
+    }
+
+    bool Prepare(const std::string& id, std::string* error) {
+        ComPtr<IMMDeviceEnumerator> devices = Enumerator();
+        ComPtr<IMMDevice> device;
+        DWORD state = 0;
+        if (!devices || FAILED(devices->GetDevice(Wide(id).c_str(), &device)) || FAILED(device->GetState(&state)) ||
+            state != DEVICE_STATE_ACTIVE) {
+            *error = "it is not connected";
+            return false;
+        }
+        m_name = NameOf(device.Get());
+        WAVEFORMATEX* f = nullptr;
+        HRESULT hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)m_client.GetAddressOf());
+        if (SUCCEEDED(hr)) {
+            hr = m_client->GetMixFormat(&f);
+        }
+        if (FAILED(hr)) {
+            // Also what the privacy settings' microphone switch leads to.
+            *error = hr == E_ACCESSDENIED ? "Windows' privacy settings don't let programs use the microphone" : Failed("it can't be used", hr);
+            return false;
+        }
+        m_rate = (int)f->nSamplesPerSec;
+        m_channels = f->nChannels;
+        const bool usable = IsFloat(f) && m_channels && m_rate >= 8000 && m_rate <= 384000;
+        if (usable) {
+            hr = m_client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, f, nullptr);
+        }
+        CoTaskMemFree(f);
+        if (!usable) {
+            *error = "it gives no plain audio";
+            return false;
+        }
+        UINT32 frames = 0;
+        if (SUCCEEDED(hr)) {
+            hr = m_client->GetBufferSize(&frames);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = m_client->GetService(IID_PPV_ARGS(&m_in));
+        }
+        m_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (SUCCEEDED(hr)) {
+            hr = m_client->SetEventHandle(m_wake);
+        }
+        if (FAILED(hr)) {
+            *error = hr == E_ACCESSDENIED ? "Windows' privacy settings don't let programs use the microphone" : Failed("it could not be opened", hr);
+            return false;
+        }
+        m_stereo.resize((size_t)frames * 2);
+        return true;
+    }
+
+    bool Start(std::string* error) override {
+        HRESULT hr = m_client->Start();
+        if (FAILED(hr)) {
+            *error = Failed("it could not be started", hr);
+            return false;
+        }
+        m_thread = std::thread([this] { Run(); });
+        return true;
+    }
+
+    const std::string& Name() const override { return m_name; }
+    int Rate() const override { return m_rate; }
+    bool StillGood() override { return !m_failed; }
+
+private:
+    void Run() {
+        SetThreadDescription(GetCurrentThread(), L"FPP-AudioIn");
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        DWORD task = 0;
+        HANDLE mm = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
+        while (!m_stop) {
+            WaitForSingleObject(m_wake, 500);
+            HRESULT hr = S_OK;
+            while (!m_stop) {
+                BYTE* data = nullptr;
+                UINT32 frames = 0;
+                DWORD flags = 0;
+                UINT64 at = 0;  // the first frame's, in 100ns
+                hr = m_in->GetBuffer(&data, &frames, &flags, nullptr, &at);
+                if (FAILED(hr) || hr == AUDCLNT_S_BUFFER_EMPTY) {
+                    break;
+                }
+                Take(reinterpret_cast<const float*>(data), std::min(frames, (UINT32)(m_stereo.size() / 2)), flags, at);
+                hr = m_in->ReleaseBuffer(frames);
+                if (FAILED(hr)) {
+                    break;
+                }
+            }
+            if (FAILED(hr)) {
+                m_failed = true;
+                Changed();
+                break;
+            }
+        }
+        if (mm) {
+            AvRevertMmThreadCharacteristics(mm);
+        }
+        CoUninitialize();
+    }
+
+    // Its first two channels, or the one it has on both sides.
+    void Take(const float* in, UINT32 frames, DWORD flags, UINT64 at) {
+        const UINT32 right = m_channels > 1 ? 1 : 0;
+        const bool silent = flags & AUDCLNT_BUFFERFLAGS_SILENT;
+        for (UINT32 i = 0; i < frames; i++) {
+            m_stereo[2 * i] = silent ? 0.0f : in[(size_t)i * m_channels];
+            m_stereo[2 * i + 1] = silent ? 0.0f : in[(size_t)i * m_channels + right];
+        }
+        const bool timed = at && !(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR);
+        m_fn(m_ctx, m_stereo.data(), frames, m_rate, timed ? (int64_t)at * 100 + (int64_t)(frames * 1e9 / m_rate) : MonoNs());
+    }
+
+    const CaptureFn m_fn;
+    void* const m_ctx;
+    std::string m_name;
+    int m_rate = 0;
+    UINT32 m_channels = 0;
+    ComPtr<IAudioClient> m_client;
+    ComPtr<IAudioCaptureClient> m_in;
+    HANDLE m_wake = nullptr;
+    std::vector<float> m_stereo;
+    std::thread m_thread;
+    std::atomic<bool> m_failed{ false };
+    std::atomic<bool> m_stop{ false };
+};
+
 // Never released: it stays registered as long as fppd runs.
 class Watcher : public IMMNotificationClient {
 public:
@@ -343,6 +500,46 @@ public:
     }
     HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
 };
+}
+
+std::unique_ptr<DesktopAudioCapture> DesktopAudioCapture::Open(const std::string& savedId, CaptureFn fn, void* ctx, std::string* error) {
+    auto c = std::make_unique<WasapiCapture>(fn, ctx);
+    if (!c->Prepare(savedId, error)) {
+        return nullptr;
+    }
+    return c;
+}
+
+std::vector<std::pair<std::string, std::string>> DesktopAudioCapture::List() {
+    std::vector<std::pair<std::string, std::string>> all;
+    ComPtr<IMMDeviceEnumerator> devices = Enumerator();
+    ComPtr<IMMDeviceCollection> found;
+    if (!devices || FAILED(devices->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &found))) {
+        return all;
+    }
+    auto idOf = [](IMMDevice* device) {
+        LPWSTR id = nullptr;
+        std::string s;
+        if (SUCCEEDED(device->GetId(&id))) {
+            s = Utf8(id);
+            CoTaskMemFree(id);
+        }
+        return s;
+    };
+    std::string standard;
+    if (ComPtr<IMMDevice> device; SUCCEEDED(devices->GetDefaultAudioEndpoint(eCapture, eConsole, &device))) {
+        standard = idOf(device.Get());
+    }
+    UINT n = 0;
+    found->GetCount(&n);
+    for (UINT i = 0; i < n; i++) {
+        ComPtr<IMMDevice> device;
+        if (SUCCEEDED(found->Item(i, &device))) {
+            std::string id = idOf(device.Get());
+            all.insert(id == standard ? all.begin() : all.end(), { id, NameOf(device.Get()) });
+        }
+    }
+    return all;
 }
 
 std::unique_ptr<DesktopAudioDevice> DesktopAudioDevice::Open(const std::string& id, RenderFn render, void* ctx, std::string* error) {

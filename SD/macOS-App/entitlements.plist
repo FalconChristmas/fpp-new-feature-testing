@@ -11,6 +11,9 @@
 	<true/>
 	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
 	<true/>
+	<!-- A microphone or line in as an input of FPP's mixer. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
 	<!-- The launcher hands its children the environment that points them at
 	     the app's own plugins. -->
 	<key>com.apple.security.cs.allow-dyld-environment-variables</key>

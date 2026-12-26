@@ -11,6 +11,10 @@
 
     <title><? echo $pageTitle; ?> - VBAN Audio Streaming</title>
 
+    <?php
+    // On macOS and Windows fppd's own mixer carries the streams, without PipeWire.
+    $desktopAudio = PlatformIsDesktopOS();
+    ?>
     <?php $modalMode = isset($_GET['modal']) && $_GET['modal'] == '1'; ?>
 
     <style>
@@ -45,14 +49,20 @@
             include 'menu.inc';
             ?>
             <div class="mainContainer">
-                <div class="title">PipeWire VBAN Audio Streaming</div>
+                <div class="title"><?= $desktopAudio ? 'VBAN Audio Streaming' : 'PipeWire VBAN Audio Streaming' ?></div>
 
                 <div class="pageContent">
                 <?php } else { ?>
                     <div class="p-3">
                     <?php } ?>
 
-                    <?php if (!isset($settings['MediaBackend']) || $settings['MediaBackend'] != 'pipewire') { ?>
+                    <?php if ($desktopAudio && ($settings['DesktopAudioMixer'] ?? '0') != '1') { ?>
+                        <div class="callout callout-warning p-3">
+                            <h4>FPP Audio Mixer Required</h4>
+                            <p>Turn on FPP Audio Mixer in <a href="settings.php?tab=Audio%2FVideo">FPP Settings &rarr;
+                                    Audio/Video</a>, then return here to configure VBAN streams.</p>
+                        </div>
+                    <?php } elseif (!$desktopAudio && (!isset($settings['MediaBackend']) || $settings['MediaBackend'] != 'pipewire')) { ?>
                         <div class="callout callout-warning p-3">
                             <h4>Advanced PipeWire Required</h4>
                             <p>VBAN audio streaming requires the Advanced PipeWire backend.<br>
@@ -66,11 +76,18 @@
                             It is the protocol Voicemeeter, VBAN Talkie and the VB-Audio tools speak, which makes it the
                             simplest way to get audio from a Windows or macOS desktop into FPP.
                             <ul class="mt-2 mb-0 ps-4">
-                                <li><b>Receive:</b> FPP listens on a UDP port and publishes each incoming stream as a
-                                    PipeWire source. Use it as an <b>Input Mixing</b> member to route it to any output,
-                                    and as the <b>WLED Sound Reactive Source</b> in Settings &rarr; Audio/Video.</li>
-                                <li><b>Send:</b> FPP publishes a sink that an <b>Audio Output Group</b> can target,
-                                    transmitting whatever that group plays to the destination.</li>
+                                <?php if ($desktopAudio) { ?>
+                                    <li><b>Receive:</b> FPP listens on a UDP port. Add the stream to an input group on the
+                                        <b>Input Mixing</b> page to hear it.</li>
+                                    <li><b>Send:</b> Add the stream to an <b>Audio Output Group</b>, like a sound card, and
+                                        whatever that group plays is sent to the destination.</li>
+                                <?php } else { ?>
+                                    <li><b>Receive:</b> FPP listens on a UDP port and publishes each incoming stream as a
+                                        PipeWire source. Use it as an <b>Input Mixing</b> member to route it to any output,
+                                        and as the <b>WLED Sound Reactive Source</b> in Settings &rarr; Audio/Video.</li>
+                                    <li><b>Send:</b> FPP publishes a sink that an <b>Audio Output Group</b> can target,
+                                        transmitting whatever that group plays to the destination.</li>
+                                <?php } ?>
                                 <li><b>Stream name:</b> VBAN multiplexes several streams onto one port and tells them
                                     apart by a name in each packet (Voicemeeter's default is <code>Stream1</code>).
                                     Several receivers may share a port as long as each has a different name.</li>
@@ -78,12 +95,14 @@
                             </ul>
                         </div>
 
-                        <div class="callout callout-warning p-3 mb-3">
-                            <i class="fas fa-exclamation-triangle"></i>
-                            PipeWire reads its module list only when it starts, so <b>Save &amp; Apply restarts the
-                                PipeWire stack and fppd</b>. Audio stops for a few seconds. Apply VBAN changes when
-                            nothing is playing.
-                        </div>
+                        <?php if (!$desktopAudio) { ?>
+                            <div class="callout callout-warning p-3 mb-3">
+                                <i class="fas fa-exclamation-triangle"></i>
+                                PipeWire reads its module list only when it starts, so <b>Save &amp; Apply restarts the
+                                    PipeWire stack and fppd</b>. Audio stops for a few seconds. Apply VBAN changes when
+                                nothing is playing.
+                            </div>
+                        <?php } ?>
 
                         <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
                             <div>
@@ -137,6 +156,7 @@
         <script>
             var vbanData = { instances: [] };
             var availableInterfaces = [];
+            var desktopAudio = <?= $desktopAudio ? 'true' : 'false' ?>;
             // Per-direction node presence from the status poll, keyed
             // "<instanceId>:<recv|send>".  A receive node only exists once a
             // matching stream has actually arrived, so absence is information
@@ -167,6 +187,11 @@
 
             /////////////////////////////////////////////////////////////////////////////
             function CheckPipeWireStatus() {
+                if (desktopAudio) {
+                    $('#pwStatus').empty();
+                    RefreshVBANStatus();
+                    return;
+                }
                 $.getJSON('api/pipewire/audio/sinks')
                     .done(function (data) {
                         var count = data ? data.length : 0;
@@ -201,7 +226,7 @@
                         }
                         var html = '';
                         if (running > 0) {
-                            html += '<i class="fas fa-circle text-success"></i> ' + running + ' VBAN node' +
+                            html += '<i class="fas fa-circle text-success"></i> ' + running + (desktopAudio ? ' VBAN stream' : ' VBAN node') +
                                 (running !== 1 ? 's' : '') + ' live';
                         }
                         if (waiting > 0) {
@@ -246,7 +271,7 @@
                 }
                 if (st.present) {
                     return '<span class="badge bg-success" data-bs-toggle="tooltip" title="' +
-                        EscapeAttr(st.nodeName + ' — state: ' + st.state) + '">' + label + ': live</span>';
+                        EscapeAttr(desktopAudio ? (dir === 'recv' ? 'Sound is arriving' : 'Sending') : st.nodeName + ' — state: ' + st.state) + '">' + label + ': live</span>';
                 }
                 return '<span class="badge bg-warning text-dark" data-bs-toggle="tooltip" title="' +
                     EscapeAttr(st.detail) + '">' + label + ': waiting</span>';
@@ -345,7 +370,7 @@
                 // Body
                 h += '<div class="card-body"><div class="row g-3">';
 
-                h += Field('Mode' + HelpIcon('<b>Receive</b> publishes an Audio/Source you can route or use for WLED sound reactive.<br><b>Send</b> publishes an Audio/Sink an Audio Output Group can target.<br><b>Both</b> does each, on the same port.'),
+                h += Field('Mode' + HelpIcon('' + (desktopAudio ? '<b>Receive</b> takes sound from the network for an input group.<br><b>Send</b> transmits what an Audio Output Group plays.' : '<b>Receive</b> publishes an Audio/Source you can route or use for WLED sound reactive.<br><b>Send</b> publishes an Audio/Sink an Audio Output Group can target.') + '<br><b>Both</b> does each, on the same port.'),
                     '<select class="form-select form-select-sm" onchange="UpdateField(' + index + ', \'mode\', this.value)">' +
                     Opt('receive', 'Receive (from network)', inst.mode) +
                     Opt('send', 'Send (to network)', inst.mode) +
@@ -399,7 +424,7 @@
                 }
 
                 if (isRecv) {
-                    h += Field('Jitter Buffer (ms)' + HelpIcon('How much network jitter to absorb. Too low and bursty senders underrun it; too high and each out-of-order packet costs more, because this receiver resyncs on reordering and a resync discards the whole buffer. 100 suits most links &mdash; drop toward 60 if you get regular dropouts exactly one buffer long, raise it if arrival is erratic.<br>When several receivers share a port, the largest value on that port applies to all of them.'),
+                    h += Field('Jitter Buffer (ms)' + HelpIcon(desktopAudio ? 'How much network jitter to absorb. If the sound breaks up, raise it. FPP adds a little by itself each time the sound runs out.' : 'How much network jitter to absorb. Too low and bursty senders underrun it; too high and each out-of-order packet costs more, because this receiver resyncs on reordering and a resync discards the whole buffer. 100 suits most links &mdash; drop toward 60 if you get regular dropouts exactly one buffer long, raise it if arrival is erratic.<br>When several receivers share a port, the largest value on that port applies to all of them.'),
                         '<input type="number" class="form-control form-control-sm" min="5" max="2000" value="' +
                         parseInt(inst.latency || 200, 10) + '" onchange="UpdateField(' + index + ', \'latency\', parseInt(this.value,10))">');
                 }
@@ -413,6 +438,9 @@
                 h += '</div>';
 
                 // Where this node shows up once applied.
+                if (desktopAudio) {
+                    return h + '</div></div>';
+                }
                 var recvNode = 'vban_' + EscapeNodeName(inst.name) + '_recv';
                 var sendNode = 'vban_' + EscapeNodeName(inst.name) + '_send';
                 h += '<hr class="my-3">';
@@ -495,13 +523,13 @@
                     .done(function () {
                         hasUnsavedChanges = false;
                         RenderInstances();
-                        $.jGrowl('Applying VBAN config — PipeWire is restarting...', { themeState: 'notice' });
+                        if (!desktopAudio) $.jGrowl('Applying VBAN config — PipeWire is restarting...', { themeState: 'notice' });
                         $.post('api/pipewire/vban/apply', '')
                             .done(function (applyData) {
                                 DialogOK('Saved', (applyData && applyData.message)
                                     ? applyData.message
                                     : 'VBAN configuration applied.');
-                                setTimeout(CheckPipeWireStatus, 3000);
+                                setTimeout(CheckPipeWireStatus, desktopAudio ? 1000 : 3000);
                             })
                             .fail(function (xhr) {
                                 DialogError('Apply Failed', 'Error applying VBAN config: ' +

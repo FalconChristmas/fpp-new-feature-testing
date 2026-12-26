@@ -16,6 +16,7 @@
 #include "PipeWireOutputStream.h"
 #include "config.h"
 #ifdef HAS_DESKTOP_AUDIO_MIXER
+#include "DesktopLiveAudio.h"
 #include "DesktopOutputStream.h"
 #endif
 
@@ -159,14 +160,16 @@ AudioOutputStream* AudioOutputStream::ForSlot(int slot) {
         s_slots[slot] = new PipeWireOutputStream(slot);
 #endif
     }
-    {
-        std::unique_lock<std::mutex> wlock(s_workerLock);
-        if (!s_workerRunning && !s_workerShutDown) {
-            s_workerRunning = true;
-            s_worker = std::thread(WorkerLoop);
-        }
-    }
+    StartWorker();
     return s_slots[slot];
+}
+
+void AudioOutputStream::StartWorker() {
+    std::unique_lock<std::mutex> wlock(s_workerLock);
+    if (!s_workerRunning && !s_workerShutDown) {
+        s_workerRunning = true;
+        s_worker = std::thread(WorkerLoop);
+    }
 }
 
 bool AudioOutputStream::SlotMayCarryOn(int slot) {
@@ -275,6 +278,7 @@ void AudioOutputStream::ShutdownAll() {
         }
     }
 #ifdef HAS_DESKTOP_AUDIO_MIXER
+    DesktopLiveAudio::Shutdown();
     DesktopAudioMixer::Instance().Shutdown();
 #endif
 }
@@ -613,6 +617,9 @@ void AudioOutputStream::WorkerLoop() {
         bool anyOpening = false;
         bool anyBridging = false;
         int measureMs = 250;
+#ifdef HAS_DESKTOP_AUDIO_MIXER
+        DesktopLiveAudio::Service();
+#endif
         uint64_t now = NowMs();
         for (AudioOutputStream* s : slots) {
             if (s) {

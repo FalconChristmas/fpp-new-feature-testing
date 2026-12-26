@@ -11,6 +11,10 @@
 
     <title><? echo $pageTitle; ?> - Opus RTP Audio Streaming</title>
 
+    <?php
+    // On macOS and Windows fppd's own mixer carries the streams, without PipeWire.
+    $desktopAudio = PlatformIsDesktopOS();
+    ?>
     <?php $modalMode = isset($_GET['modal']) && $_GET['modal'] == '1'; ?>
 
     <style>
@@ -149,14 +153,20 @@
             include 'menu.inc';
             ?>
             <div class="mainContainer">
-                <div class="title">PipeWire Opus RTP Audio Streaming</div>
+                <div class="title"><?= $desktopAudio ? 'Opus RTP Audio Streaming' : 'PipeWire Opus RTP Audio Streaming' ?></div>
 
                 <div class="pageContent">
                 <?php } else { ?>
                     <div style="padding: 1rem;">
                     <?php } ?>
 
-                    <?php if (!isset($settings['MediaBackend']) || $settings['MediaBackend'] != 'pipewire') { ?>
+                    <?php if ($desktopAudio && ($settings['DesktopAudioMixer'] ?? '0') != '1') { ?>
+                        <div class="callout callout-warning p-3">
+                            <h4>FPP Audio Mixer Required</h4>
+                            <p>Turn on FPP Audio Mixer in <a href="settings.php?tab=Audio%2FVideo">FPP Settings &rarr;
+                                    Audio/Video</a>, then return here to configure Opus RTP streams.</p>
+                        </div>
+                    <?php } elseif (!$desktopAudio && (!isset($settings['MediaBackend']) || $settings['MediaBackend'] != 'pipewire')) { ?>
                         <div class="callout callout-warning" style="padding:1rem;">
                             <h4>Advanced PipeWire Required</h4>
                             <p>Opus RTP audio streaming requires the Advanced PipeWire backend.<br>
@@ -239,6 +249,7 @@
         <script>
             var opusData = { instances: [] };
             var availableInterfaces = [];
+            var desktopAudio = <?= $desktopAudio ? 'true' : 'false' ?>;
             var audioGroups = [];
             // Distinct from audioGroups.length: a box with no output groups at
             // all still has to show the "nothing feeds this" notice, and until
@@ -278,6 +289,11 @@
 
             /////////////////////////////////////////////////////////////////////////////
             function CheckPipeWireStatus() {
+                if (desktopAudio) {
+                    $('#pwStatus').empty();
+                    RefreshOpusRTPStatus();
+                    return;
+                }
                 $.getJSON('api/pipewire/audio/sinks')
                     .done(function (data) {
                         var count = data ? data.length : 0;
@@ -514,10 +530,10 @@
 
                 var mode = inst.mode || 'send';
                 if (mode === 'send' || mode === 'both') {
-                    html += '<span class="badge bg-success opus-badge"><i class="fas fa-arrow-up"></i> ' + nodeName + '_send</span>';
+                    html += '<span class="badge bg-success opus-badge"><i class="fas fa-arrow-up"></i> ' + (desktopAudio ? 'Send' : nodeName + '_send') + '</span>';
                 }
                 if (mode === 'receive' || mode === 'both') {
-                    html += '<span class="badge bg-info opus-badge"><i class="fas fa-arrow-down"></i> ' + nodeName + '_recv</span>';
+                    html += '<span class="badge bg-info opus-badge"><i class="fas fa-arrow-down"></i> ' + (desktopAudio ? 'Receive' : nodeName + '_recv') + '</span>';
                 }
 
                 html += '<div style="flex:1"></div>';
@@ -539,12 +555,16 @@
                 // cannot be added to a group until it has been saved.
                 var isSender = (mode === 'send' || mode === 'both');
                 var notInGroup = audioGroupsLoaded && !InstanceHasAudioSource(inst);
-                var heldIdle = InstanceIsHeldIdle(inst);
+                // On a computer it takes no applying: it sends while its group plays.
+                var heldIdle = !desktopAudio && InstanceIsHeldIdle(inst);
                 if (inst.enabled && isSender && (notInGroup || heldIdle)) {
                     html += '<div class="alert alert-info d-flex align-items-start gap-2 mb-3">' +
                         '<i class="fas fa-info-circle mt-1"></i>' +
                         '<div><b>Idle &mdash; nothing is routed to this stream yet.</b> ' +
-                        (notInGroup
+                        (desktopAudio
+                            ? 'Add it to an <a href="pipewire-audio.php">Audio Output Group</a>, ' +
+                              'like a sound card, and it sends what that group plays.'
+                            : notInGroup
                             ? 'It is not a member of any enabled ' +
                               '<a href="pipewire-audio.php">Audio Output Group</a>, so nothing feeds ' +
                               '<code>' + nodeName + '_send</code> and FPP holds the stream rather ' +

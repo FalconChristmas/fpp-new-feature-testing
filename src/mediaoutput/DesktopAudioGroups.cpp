@@ -29,6 +29,7 @@
 #include "settings.h"
 
 #include "DesktopAudioMixer.h"
+#include "DesktopLiveAudio.h"
 
 namespace {
 std::mutex s_lock;
@@ -118,6 +119,7 @@ std::string MixName(double id) {
 DesktopAudioMixer::Routing RoutingLocked() {
     using Mixer = DesktopAudioMixer;
     Mixer::Routing routing;
+    DesktopLiveAudio::BeginSlots();
     std::array<bool, Mixer::SLOTS> routed{};
     for (const auto& group : s_inputs) {
         if (!group.isObject() || !Flag(group, "enabled", false) || !group["members"].isArray()) {
@@ -126,13 +128,23 @@ DesktopAudioMixer::Routing RoutingLocked() {
         Mixer::Bus bus;
         bool any = false;
         for (const auto& member : group["members"]) {
-            // The other kinds are an appliance's.
-            if (Text(member, "type") != "fppd_stream") {
+            const std::string type = Text(member, "type");
+            if (type != "fppd_stream") {
+                const std::string id = type == "capture" ? Text(member, "cardId") : std::to_string((int)Number(member, "instanceId", 0));
+                std::string name = Text(member, "cardName");
+                if (name.empty()) {
+                    name = Text(member, "name");
+                }
+                int slot = type == "capture" || type == "opus_rtp_receive" || type == "vban_receive" ? DesktopLiveAudio::SlotFor(type, id, name) : -1;
+                if (slot >= 0) {
+                    any = true;
+                    bus.send[slot] = std::max(bus.send[slot], LinearGain(member));
+                }
                 continue;
             }
             const std::string source = Text(member, "sourceId");
             int slot = source.empty() ? 1 : atoi(source.substr(source.find_last_of('_') + 1).c_str());
-            if (slot >= 1 && slot < Mixer::SLOTS) {
+            if (slot >= 1 && slot < Mixer::FIRST_LIVE) {
                 routed[slot] = any = true;
                 bus.send[slot] = std::max(bus.send[slot], LinearGain(member));
             }
@@ -158,8 +170,9 @@ DesktopAudioMixer::Routing RoutingLocked() {
         }
         routing.buses.push_back(std::move(bus));
     }
+    DesktopLiveAudio::EndSlots();
     if (routed[1]) {
-        for (int slot = 2; slot < Mixer::SLOTS; slot++) {
+        for (int slot = 2; slot < Mixer::FIRST_LIVE; slot++) {
             for (auto& bus : routing.buses) {
                 if (!routed[slot]) {
                     bus.send[slot] = bus.send[1];
@@ -168,10 +181,10 @@ DesktopAudioMixer::Routing RoutingLocked() {
             routed[slot] = true;
         }
     }
-    for (int slot = 0; slot < Mixer::SLOTS; slot++) {
+    for (int slot = 0; slot < Mixer::FIRST_LIVE; slot++) {
         routing.direct[slot] = !routed[slot];
     }
-    if (s_calibrating > 0 && s_calibrating < Mixer::SLOTS) {
+    if (s_calibrating > 0 && s_calibrating < Mixer::FIRST_LIVE) {
         routing.direct[s_calibrating] = true;
         for (auto& bus : routing.buses) {
             bus.send[s_calibrating] = 0.0;
@@ -295,6 +308,9 @@ void LoadOutputsLocked() {
 void DesktopAudioGroups::Init() {
     FileMonitor::INSTANCE.AddFile("DesktopAudioGroups", OutputsFile(), Reload);
     FileMonitor::INSTANCE.AddFile("DesktopAudioGroups", InputsFile(), Reload);
+    FileMonitor::INSTANCE.AddFile("DesktopAudioGroups", FPP_DIR_CONFIG("/pipewire-opus-rtp-instances.json"), Reload);
+    FileMonitor::INSTANCE.AddFile("DesktopAudioGroups", FPP_DIR_CONFIG("/pipewire-vban-instances.json"), Reload);
+    DesktopLiveAudio::Init();
     Reload();
 }
 
@@ -302,6 +318,7 @@ void DesktopAudioGroups::Reload() {
     std::lock_guard<std::mutex> lock(s_lock);
     LoadOutputsLocked();
     LoadInputsLocked();
+    DesktopLiveAudio::Reload();
     ConfigureLocked();
 }
 
@@ -351,7 +368,8 @@ Json::Value DesktopAudioGroups::Status() {
     Json::Value all(Json::arrayValue);
     for (auto& s : DesktopAudioMixer::Instance().Status()) {
         Json::Value o;
-        o["cardId"] = DesktopAudioDevice::SavedId(s.id);
+        // A network stream's is what is before the "#".
+        o["cardId"] = startsWith(s.id, "opusrtp_") || startsWith(s.id, "vban_") ? s.id.substr(0, s.id.find('#')) : DesktopAudioDevice::SavedId(s.id);
         o["cardName"] = s.name;
         o["reference"] = s.reference;
         o["errorUs"] = s.errorUs;
