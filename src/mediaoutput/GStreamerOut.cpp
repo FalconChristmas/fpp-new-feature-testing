@@ -1713,7 +1713,10 @@ std::string DesktopSinkDevice() {
             }
         }
         if (found.empty()) {
-            missing = "Audio output device '" + wanted + "' is not connected. The sound plays on this computer's default output instead.";
+            missing = "Audio output device '" + wanted + "' is not connected.";
+            if (!DesktopAudioDevices().empty()) {
+                missing += " The sound plays on this computer's default output instead.";
+            }
         }
     }
     if (missing != warning) {

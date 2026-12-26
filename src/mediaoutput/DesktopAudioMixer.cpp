@@ -214,7 +214,11 @@ void DesktopAudioMixer::Service() {
     if (!s_changed && now - m_lastCheckMs < kCheckMs) {
         return;
     }
-    s_changed = false;
+    if (s_changed.exchange(false) && m_timerDevice) {
+        // Perhaps the device is back.  Not at once after a failure, though:
+        // trying one that can't be used can itself count as a change.
+        m_retryMs = std::min(m_retryMs, std::max(now, m_openedMs + kCheckMs));
+    }
     m_lastCheckMs = now;
 
     if (uint64_t n = m_device->Overloads(); n != m_overloadsSeen) {
