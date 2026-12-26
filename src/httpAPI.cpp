@@ -751,10 +751,19 @@ void APIServer::Init(void) {
 #ifdef HAS_DESKTOP_AUDIO_MIXER
     // How an output group or one of its cards plays, before it is saved (the
     // sliders on the Audio Output Groups page): DesktopAudioGroups::Update().
+    // Or {"reload": true}, once a groups file has been saved, or
+    // {"calibrate": slot} while that slot plays the calibration sound (0: done).
     app.registerHandler("/fppd/audio/groups/live", copyHandler([](const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& callback) {
         Json::Value change, result;
         std::string error = "Invalid JSON";
-        bool ok = DesktopAudioMixer::Enabled() && LoadJsonFromString(std::string(req->getBody()), change) && DesktopAudioGroups::Update(change, &error);
+        bool ok = DesktopAudioMixer::Enabled() && LoadJsonFromString(std::string(req->getBody()), change) && change.isObject();
+        if (ok && change["calibrate"].isInt()) {
+            DesktopAudioGroups::Calibrate(change["calibrate"].asInt());
+        } else if (ok && change.isMember("reload")) {
+            DesktopAudioGroups::Reload();
+        } else if (ok) {
+            ok = DesktopAudioGroups::Update(change, &error);
+        }
         result["status"] = ok ? "OK" : "ERROR";
         if (!ok) {
             result["message"] = DesktopAudioMixer::Enabled() ? error : "The FPP Audio Mixer is not in use";

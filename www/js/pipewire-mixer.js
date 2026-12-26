@@ -682,7 +682,8 @@ function PWMixerRender(force) {
 				var sid = im.sourceId || 'fppd_stream_1';
 				var sm = /fppd_stream_(\d+)/.exec(sid);
 				var sNum = sm ? sm[1] : '1';
-				if (streamBusCount[sid] === 1) {
+				// A computer's own mixer has a stage for every send.
+				if (streamBusCount[sid] === 1 && !PlatformIsDesktopOS()) {
 					// Feeding one bus means fppd's sink connects straight to it,
 					// with no loopback in between -- so this send has no stage of
 					// its own. Show the source's level, read-only, and say where
@@ -752,8 +753,8 @@ function PWMixerRender(force) {
 	// Laid out the way the audio actually travels: master, then the sources
 	// (stream slots), the buses they feed, how those are routed, and finally
 	// what comes out.
-	// A Mac or Windows computer has no input groups or routing to show.
-	h += secStreams + (PlatformIsDesktopOS() ? '' : secInputs + secRouting) + secOutputs;
+	// A Mac or Windows computer needs no input groups: don't show it empty ones.
+	h += secStreams + (PlatformIsDesktopOS() && !inputCount ? '' : secInputs + secRouting) + secOutputs;
 
 	$('#pwMixerBody').html(h);
 }

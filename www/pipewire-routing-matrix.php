@@ -233,7 +233,19 @@
 
                 <?php
                 $mediaBackend = isset($settings['MediaBackend']) ? $settings['MediaBackend'] : 'alsa';
-                if ($mediaBackend !== 'pipewire') {
+                // On macOS and Windows fppd's own mixer plays the groups, without PipeWire.
+                $desktopAudio = PlatformIsDesktopOS();
+                if ($desktopAudio && ($settings['DesktopAudioMixer'] ?? '0') != '1') {
+                    ?>
+                    <div class="alsa-warning">
+                        <i class="fas fa-exclamation-triangle fa-2x text-warning"></i>
+                        <h4>FPP Audio Mixer Required</h4>
+                        <p>Turn on FPP Audio Mixer in <a href="settings.php?tab=Audio%2FVideo">FPP Settings
+                                &rarr;
+                                Audio/Video</a>,
+                            then return here to configure routing.</p>
+                    </div>
+                <?php } elseif (!$desktopAudio && $mediaBackend !== 'pipewire') {
                     ?>
                     <div class="alsa-warning">
                         <p>The Routing Matrix requires the Advanced PipeWire backend with Input Groups configured.<br>
@@ -302,6 +314,8 @@
                     var isDirty = false;
                     var volumeTimers = {};
 
+                    var desktopAudio = <?= PlatformIsDesktopOS() ? 'true' : 'false' ?>;
+
                     function LoadData() {
                         $.getJSON('/api/pipewire/audio/routing', function (data) {
                             matrixData = data;
@@ -316,7 +330,7 @@
                             setTimeout(NotifyParentResize, 50);
                         });
 
-                        LoadVideoData();
+                        if (!desktopAudio) LoadVideoData();
                         LoadPresets();
                     }
 
@@ -643,7 +657,9 @@
                     function UpdateEQBand(igId, bandIdx, field, value) {
                         if (field === 'freq' || field === 'q') value = parseFloat(value);
 
-                        // Real-time update via PipeWire
+                        // Real-time update; on PipeWire another type of filter
+                        // takes an Apply
+                        if (field === 'type' && !desktopAudio) MarkDirty();
                         var body = { groupId: igId, band: bandIdx };
                         body[field] = value;
                         $.ajax({

@@ -523,7 +523,42 @@ function DesktopAudioNodeStates()
         }
         $nodes['fpp_group_' . $slug($group['name'] ?? 'Group')] = $state;
     }
+    $file = $settings['mediaDirectory'] . "/config/pipewire-input-groups.json";
+    $config = file_exists($file) ? json_decode(file_get_contents($file), true) : null;
+    foreach (isset($config['inputGroups']) ? $config['inputGroups'] : array() as $group) {
+        if (empty($group['enabled'])) {
+            continue;
+        }
+        $state = 'idle';
+        foreach (isset($group['members']) ? $group['members'] : array() as $member) {
+            $source = isset($member['sourceId']) ? $member['sourceId'] : 'fppd_stream_1';
+            if (($member['type'] ?? '') === 'fppd_stream' && ($nodes[$source] ?? '') === 'running') {
+                $state = 'running';
+            }
+        }
+        $nodes[InputGroupNodeName($group['name'] ?? 'Input Group')] = $state;
+    }
     return $nodes;
+}
+
+// The state of what has no node of its own, by the mixer's keys: a source of an
+// input group is as busy as its stream, and a route as its input group.
+function DesktopAudioEntityStates($nodes)
+{
+    global $settings;
+    $entities = array();
+    $file = $settings['mediaDirectory'] . "/config/pipewire-input-groups.json";
+    $config = file_exists($file) ? json_decode(file_get_contents($file), true) : null;
+    foreach (isset($config['inputGroups']) ? $config['inputGroups'] : array() as $group) {
+        $id = intval($group['id'] ?? 0);
+        foreach (isset($group['members']) ? $group['members'] : array() as $i => $member) {
+            $entities["input:$id:$i"] = $nodes[$member['sourceId'] ?? 'fppd_stream_1'] ?? 'unknown';
+        }
+        foreach (isset($group['outputs']) ? $group['outputs'] : array() as $out) {
+            $entities["route:$id:" . intval($out)] = $nodes[InputGroupNodeName($group['name'] ?? 'Input Group')] ?? 'unknown';
+        }
+    }
+    return $entities;
 }
 
 function DesktopAudioLive($change)
@@ -533,6 +568,14 @@ function DesktopAudioLive($change)
         return json(array("status" => "OK"));
     }
     return json(array("status" => "NOT_RUNNING", "message" => isset($answer['message']) ? $answer['message'] : "FPPD did not answer"));
+}
+
+// After saving an audio groups file: have fppd play what it says now, rather
+// than when it notices.  Without fppd there is nothing to change; it reads the
+// file when it starts.
+function DesktopAudioReload()
+{
+    DesktopAudioRequest('/live', array("reload" => true));
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -2224,7 +2267,7 @@ function StartSyncCalibration()
 }
 
 // On macOS and Windows fppd plays it, as any other media, on the stream slot
-// least likely to be in use.  Every enabled group plays what fppd plays.
+// least likely to be in use.
 const DESKTOP_SYNC_SLOT = 5;
 function StartDesktopSyncCalibration()
 {
@@ -2243,6 +2286,8 @@ function StartDesktopSyncCalibration()
         return json(array("status" => "ERROR", "message" => "Media file not found: " . $file));
     }
     $loops = $file === 'fpp_sync_click.wav' ? "100" : "1";
+    // Every output group is to play it, wherever the slot is routed.
+    DesktopAudioRequest('/live', array("calibrate" => DESKTOP_SYNC_SLOT));
     if (DesktopSyncCommand("Play Media", array($file, $loops, "0", (string) DESKTOP_SYNC_SLOT)) === false) {
         return json(array("status" => "ERROR", "message" => "FPPD did not play it"));
     }
@@ -2252,6 +2297,7 @@ function StartDesktopSyncCalibration()
 function StopDesktopSyncCalibration()
 {
     DesktopSyncCommand("Stop Media Slot", array((string) DESKTOP_SYNC_SLOT));
+    DesktopAudioRequest('/live', array("calibrate" => 0));
 }
 
 function DesktopSyncCommand($command, $args)
@@ -2550,6 +2596,10 @@ function SavePipeWireInputGroups()
 // Generates PipeWire input group config and restarts PipeWire services
 function ApplyPipeWireInputGroups($skipRestart = false)
 {
+    if (PlatformIsDesktopOS()) {
+        DesktopAudioReload();
+        return json(array("status" => "OK", "message" => "Input groups and routing applied", "restartRequired" => false));
+    }
     global $settings, $SUDO;
 
     // No graph to apply to: it would write config files, stop playback and
@@ -2860,7 +2910,9 @@ function SetInputGroupVolume($bodyOverride = null)
     }
 
     $env = "PIPEWIRE_RUNTIME_DIR=/run/pipewire-fpp XDG_RUNTIME_DIR=/run/pipewire-fpp PULSE_RUNTIME_PATH=/run/pipewire-fpp/pulse";
-    if ($isMuteToggle) {
+    if (PlatformIsDesktopOS()) {
+        $rv = 0; // fppd applies it from the file, below
+    } elseif ($isMuteToggle) {
         exec($SUDO . " " . $env . " pactl set-sink-mute " . escapeshellarg($nodeName) . " " . ($muted ? "1" : "0") . " 2>&1", $out, $rv);
     } else {
         exec($SUDO . " " . $env . " pactl set-sink-volume " . escapeshellarg($nodeName) . " {$volumePct}% 2>&1", $out, $rv);
@@ -2885,6 +2937,11 @@ function SetInputGroupVolume($bodyOverride = null)
         unset($ig);
         return true;
     }, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+
+    if (PlatformIsDesktopOS()) {
+        DesktopAudioReload();
+        $success = (bool) $saved;
+    }
 
     $what = $isMuteToggle
         ? ($muted ? "Muted $nodeName" : "Unmuted $nodeName")
@@ -3106,6 +3163,16 @@ function SetInputGroupMemberVolume($bodyOverride = null)
     $sourceId = isset($mbr['sourceId']) ? $mbr['sourceId'] : 'fppd_stream_1';
     $loopbackNodeName = InputGroupMemberLoopbackName($groupId, $mbr, $memberIndex);
 
+    if (PlatformIsDesktopOS()) {
+        // There every source has a level of its own in each group it is in.
+        $saved = PersistInputGroupMemberVolume($configFile, $groupId, $memberIndex, $volumePct, $isMuteToggle, $muted, $mbr);
+        if (!$saved)
+            return pw_not_saved_response($configFile);
+        DesktopAudioReload();
+        return json(array("status" => "OK", "message" => $isMuteToggle ? ($muted ? "Muted $mbrName" : "Unmuted $mbrName") : "$mbrName set to {$volumePct}%",
+            "volume" => $volumePct, "volumeLinear" => $volumeLinear));
+    }
+
     // Find the PipeWire node ID for this loopback
     $env = "PIPEWIRE_RUNTIME_DIR=/run/pipewire-fpp XDG_RUNTIME_DIR=/run/pipewire-fpp";
     $raw = shell_exec($SUDO . " " . $env . " timeout 5 pw-dump 2>/dev/null");
@@ -3284,7 +3351,8 @@ function SetStreamSlotVolume($bodyOverride = null)
 function GetPipeWireNodeStates()
 {
     if (PlatformIsDesktopOS()) {
-        return json(array("status" => "OK", "nodes" => DesktopAudioNodeStates(), "entities" => new stdClass()));
+        $nodes = DesktopAudioNodeStates();
+        return json(array("status" => "OK", "nodes" => (object) $nodes, "entities" => (object) DesktopAudioEntityStates($nodes)));
     }
     global $SUDO;
 
@@ -4015,7 +4083,8 @@ function SetRoutingPathVolume($bodyOverride = null)
     // Find the internal combine-stream output that targets this output group
     // The internal stream name pattern: <combine_name>.<target_name>
     $env = "PIPEWIRE_RUNTIME_DIR=/run/pipewire-fpp XDG_RUNTIME_DIR=/run/pipewire-fpp";
-    $raw = shell_exec($SUDO . " " . $env . " timeout 5 pw-dump 2>/dev/null");
+    $desktop = PlatformIsDesktopOS(); // where fppd applies it from the file, below
+    $raw = $desktop ? '[]' : shell_exec($SUDO . " " . $env . " timeout 5 pw-dump 2>/dev/null");
     if (empty($raw)) {
         return json(array("status" => "error", "message" => "Cannot connect to PipeWire"));
     }
@@ -4061,6 +4130,11 @@ function SetRoutingPathVolume($bodyOverride = null)
         unset($ig);
         return true;
     }, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+
+    if ($desktop) {
+        DesktopAudioReload();
+        $success = (bool) $saved;
+    }
 
     $what = $isMuteToggle
         ? ($muted ? "Route muted" : "Route unmuted at {$volumePct}%")
@@ -4276,14 +4350,17 @@ function LoadRoutingPreset()
     if ($videoApplied > 0) {
         $msg .= ", $videoApplied video group(s)";
     }
-    $msg .= " updated). Apply to activate.";
+    $msg .= PlatformIsDesktopOS() ? " updated)." : " updated). Apply to activate.";
+    if (PlatformIsDesktopOS()) {
+        DesktopAudioReload();
+    }
 
     return json(array(
         "status" => "OK",
         "message" => $msg,
         "applied" => $applied,
         "videoApplied" => $videoApplied,
-        "needsApply" => true
+        "needsApply" => !PlatformIsDesktopOS()
     ));
 }
 
@@ -4420,6 +4497,15 @@ function LiveApplyRoutingPreset()
         !is_array($data) || !isset($data['inputGroups'])
     ) {
         return json(array("status" => "error", "message" => "Invalid preset or config data"));
+    }
+
+    if (PlatformIsDesktopOS()) {
+        // Nothing there needs a restart.
+        pw_store_routing_preset($configFile, $preset);
+        DesktopAudioReload();
+        $groups = array_intersect(array_column($preset['routing'], 'inputGroupId'), array_column($data['inputGroups'], 'id'));
+        return json(array("status" => "OK", "message" => "Preset '$name' applied (" . count($groups) . " groups)", "preset" => $name,
+            "applied" => count($groups), "liveApplied" => true, "restarted" => false));
     }
 
     // Load output groups for node name resolution
@@ -4710,6 +4796,10 @@ function SaveInputGroupEffects()
     if (!$saved)
         return pw_not_saved_response($configFile);
     GenerateBackupViaAPI("Input group effects updated.");
+    if (PlatformIsDesktopOS()) {
+        DesktopAudioReload();
+        return json(array("status" => "OK", "message" => "Effects applied.", "needsApply" => false));
+    }
 
     return json(array("status" => "OK", "message" => "Effects saved. Apply to activate.", "needsApply" => true));
 }
@@ -4730,6 +4820,12 @@ function UpdateInputGroupEQRealtime()
     $groupId = intval($body['groupId']);
     $bandIdx = intval($body['band']);
     $fxNodeName = "fpp_fx_ig_" . $groupId;
+
+    if (PlatformIsDesktopOS()) {
+        SaveInputGroupEQBand($groupId, $bandIdx, $body);
+        DesktopAudioReload();
+        return json(array("status" => "OK", "message" => "EQ band $bandIdx updated"));
+    }
 
     // Find the filter-chain node ID
     $env = "PIPEWIRE_RUNTIME_DIR=/run/pipewire-fpp XDG_RUNTIME_DIR=/run/pipewire-fpp";
@@ -4801,7 +4897,19 @@ function UpdateInputGroupEQRealtime()
         }
     }
 
-    // Also save to config for persistence
+    SaveInputGroupEQBand($groupId, $bandIdx, $body);
+
+    return json(array(
+        "status" => $success ? "OK" : "error",
+        "message" => $success ? "EQ band $bandIdx updated" : "Some EQ params failed to update"
+    ));
+}
+
+// What a live EQ change says about a band of an input group, saved.
+function SaveInputGroupEQBand($groupId, $bandIdx, $body)
+{
+    global $settings;
+    $configFile = $settings['mediaDirectory'] . "/config/pipewire-input-groups.json";
     if (file_exists($configFile)) {
         pw_update_json_file($configFile, function (&$data) use ($groupId, $bandIdx, $body) {
             if (!is_array($data) || !isset($data['inputGroups']) || !is_array($data['inputGroups'])) {
@@ -4814,6 +4922,8 @@ function UpdateInputGroupEQRealtime()
                             $ig['effects']['eq']['bands'][$bandIdx]['freq'] = floatval($body['freq']);
                         if (isset($body['gain']))
                             $ig['effects']['eq']['bands'][$bandIdx]['gain'] = floatval($body['gain']);
+                        if (isset($body['type']) && in_array($body['type'], PW_EQ_BAND_TYPES, true))
+                            $ig['effects']['eq']['bands'][$bandIdx]['type'] = $body['type'];
                         if (isset($body['q']))
                             $ig['effects']['eq']['bands'][$bandIdx]['q'] = floatval($body['q']);
                     }
@@ -4824,11 +4934,6 @@ function UpdateInputGroupEQRealtime()
             return true;
         }, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     }
-
-    return json(array(
-        "status" => $success ? "OK" : "error",
-        "message" => $success ? "EQ band $bandIdx updated" : "Some EQ params failed to update"
-    ));
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -4839,6 +4944,9 @@ function GetPipeWireAudioSources()
     global $SUDO;
 
     $sources = array();
+    if (PlatformIsDesktopOS()) {
+        return json($sources); // the mixer there takes no live inputs
+    }
     $env = "PIPEWIRE_RUNTIME_DIR=/run/pipewire-fpp XDG_RUNTIME_DIR=/run/pipewire-fpp";
     $raw = shell_exec($SUDO . " " . $env . " pw-dump 2>/dev/null");
     if (empty($raw)) {

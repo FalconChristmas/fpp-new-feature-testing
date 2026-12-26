@@ -299,7 +299,19 @@
                     'pipewire' => 'Advanced (Full PipeWire)'
                 );
                 $mbDisplay = isset($mediaBackendLabel[$mediaBackend]) ? $mediaBackendLabel[$mediaBackend] : ucfirst($mediaBackend);
-                if ($mediaBackend !== 'pipewire') {
+                // On macOS and Windows fppd's own mixer plays the groups, without PipeWire.
+                $desktopAudio = PlatformIsDesktopOS();
+                if ($desktopAudio && ($settings['DesktopAudioMixer'] ?? '0') != '1') {
+                    ?>
+                    <div class="alsa-warning">
+                        <i class="fas fa-exclamation-triangle fa-2x text-warning"></i>
+                        <h4>FPP Audio Mixer Required</h4>
+                        <p>Turn on FPP Audio Mixer in <a href="settings.php?tab=Audio%2FVideo">FPP Settings
+                                &rarr;
+                                Audio/Video</a>,
+                            then return here to configure input mixing.</p>
+                    </div>
+                <?php } elseif (!$desktopAudio && $mediaBackend !== 'pipewire') {
                     ?>
                     <div class="alsa-warning">
                         <i class="fas fa-exclamation-triangle fa-2x" style="color: var(--bs-warning, #ffc107);"></i>
@@ -315,20 +327,24 @@
 
                     <div id="pipewireStatus" class="toolbar">
                         <div class="toolbar-left">
-                            <span id="pwStatus"><span class="status-indicator status-unknown"></span> Checking PipeWire
-                                status...</span>
+                            <span id="pwStatus"><span class="status-indicator status-unknown"></span> Checking
+                                <?= $desktopAudio ? 'audio' : 'PipeWire' ?> status...</span>
                         </div>
                         <div class="toolbar-right">
+                            <?php if (!$desktopAudio) { ?>
                             <button class="buttons btn-outline-secondary btn-sm" onclick="RefreshSources()"
                                 title="Refresh capture device list">
                                 <i class="fas fa-redo"></i> Refresh Sources
                             </button>
+                            <?php } ?>
                             <button class="buttons btn-outline-success btn-group-action waitsForLoad" disabled onclick="AddInputGroup()">
                                 <i class="fas fa-plus"></i> Add Input Group
                             </button>
+                            <?php if (!$desktopAudio) { ?>
                             <button class="buttons waitsForLoad" disabled onclick="SaveInputGroups()">
                                 <i class="fas fa-save"></i> Save
                             </button>
+                            <?php } ?>
                             <button class="buttons btn-outline-primary waitsForLoad" disabled onclick="ApplyInputGroups()">
                                 <i class="fas fa-sync"></i> Save &amp; Apply
                             </button>
@@ -343,9 +359,14 @@
                         <div class="no-groups-msg" id="noGroupsMsg">
                             <i class="fas fa-sliders-h"></i>
                             <h4>No Input Groups Configured</h4>
-                            <p>Create input groups (mix buses) to combine multiple audio sources.<br>
-                                Route fppd streams, ALSA line-in, and AES67 receives into mix buses,<br>
-                                then send them to your Audio Output Groups.</p>
+                            <?php if ($desktopAudio) { ?>
+                                <p>Create input groups to send FPP's media streams to different Audio Output Groups,<br>
+                                    each with its own volume and EQ. With none, every output group plays everything.</p>
+                            <?php } else { ?>
+                                <p>Create input groups (mix buses) to combine multiple audio sources.<br>
+                                    Route fppd streams, ALSA line-in, and AES67 receives into mix buses,<br>
+                                    then send them to your Audio Output Groups.</p>
+                            <?php } ?>
                             <button class="buttons btn-outline-success waitsForLoad" disabled onclick="AddInputGroup()">
                                 <i class="fas fa-plus"></i> Create First Input Group
                             </button>
@@ -355,9 +376,11 @@
                     <div id="bottomToolbar" class="toolbar" style="display:none; margin-top:1rem;">
                         <div class="toolbar-left"></div>
                         <div class="toolbar-right">
+                            <?php if (!$desktopAudio) { ?>
                             <button class="buttons waitsForLoad" disabled onclick="SaveInputGroups()">
                                 <i class="fas fa-save"></i> Save
                             </button>
+                            <?php } ?>
                             <button class="buttons btn-outline-primary waitsForLoad" disabled onclick="ApplyInputGroups()">
                                 <i class="fas fa-sync"></i> Save &amp; Apply
                             </button>
@@ -375,6 +398,8 @@
     <?php } ?>
 
     <script>
+        var desktopAudio = <?= PlatformIsDesktopOS() ? 'true' : 'false' ?>;
+
         // ─── State ─────────────────────────────────────────────────────
         var inputGroups = { inputGroups: [] };
         // Set when the config has been modified but not yet saved
@@ -393,12 +418,24 @@
             LoadAll();
 
             // Auto-refresh source states every 10s for hot-plug detection
-            setInterval(function () {
-                RefreshSources(true);
-            }, 10000);
+            if (!desktopAudio) {
+                setInterval(function () {
+                    RefreshSources(true);
+                }, 10000);
+            }
         });
 
         function CheckPipeWireStatus() {
+            if (desktopAudio) {
+                $.getJSON('/api/fppd/audio/groups').done(function (data) {
+                    var playing = ((data && data.playing) || []).map(function (d) { return EscapeHtml(d.cardName); });
+                    $('#pwStatus').html('<span class="status-indicator status-ok"></span> ' +
+                        (playing.length ? 'Playing on ' + playing.join(', ') : 'Ready'));
+                }).fail(function () {
+                    $('#pwStatus').html('<span class="status-indicator status-error"></span> FPPD is not running');
+                });
+                return;
+            }
             $.get('/api/pipewire/audio/sinks', function (data) {
                 var hasSinks = Array.isArray(data) && data.length > 0;
                 $('#pwStatus').html(
@@ -421,13 +458,15 @@
             $('.waitsForLoad').prop('disabled', true);
             // Load all data in parallel
             var p1 = $.get('/api/pipewire/audio/input-groups');
-            var p2 = $.get('/api/pipewire/audio/sources');
+            // A computer has none of the live inputs' lists.
+            var live = function (url) { return desktopAudio ? [null] : $.get(url); };
+            var p2 = live('/api/pipewire/audio/sources');
             var p3 = $.get('/api/pipewire/audio/groups');
-            var p4 = $.get('/api/pipewire/aes67/instances');
-            var p5 = $.get('/api/pipewire/video/input-sources');
-            var p6 = $.get('/api/pipewire/opusrtp/instances');
-            var p7 = $.get('/api/pipewire/audio/plugin-sources');
-            var p8 = $.get('/api/pipewire/vban/instances');
+            var p4 = live('/api/pipewire/aes67/instances');
+            var p5 = live('/api/pipewire/video/input-sources');
+            var p6 = live('/api/pipewire/opusrtp/instances');
+            var p7 = live('/api/pipewire/audio/plugin-sources');
+            var p8 = live('/api/pipewire/vban/instances');
 
             $.when(p1, p2, p3, p4, p5, p6, p7, p8).done(function (r1, r2, r3, r4, r5, r6, r7, r8) {
                 inputGroups = r1[0];
@@ -541,9 +580,12 @@
                     '<div class="no-groups-msg" id="noGroupsMsg">' +
                     '<i class="fas fa-sliders-h"></i>' +
                     '<h4>No Input Groups Configured</h4>' +
-                    '<p>Create input groups (mix buses) to combine multiple audio sources.<br>' +
-                    'Route fppd streams, ALSA line-in, and AES67 receives into mix buses,<br>' +
-                    'then send them to your Audio Output Groups.</p>' +
+                    (desktopAudio
+                        ? '<p>Create input groups to send FPP\'s media streams to different Audio Output Groups,<br>' +
+                        'each with its own volume and EQ. With none, every output group plays everything.</p>'
+                        : '<p>Create input groups (mix buses) to combine multiple audio sources.<br>' +
+                        'Route fppd streams, ALSA line-in, and AES67 receives into mix buses,<br>' +
+                        'then send them to your Audio Output Groups.</p>') +
                     '<button class="buttons btn-outline-success waitsForLoad" onclick="AddInputGroup()">' +
                     '<i class="fas fa-plus"></i> Create First Input Group</button>' +
                     '</div>'
@@ -577,8 +619,15 @@
             html += '<label style="margin:0;cursor:pointer;"><input type="checkbox" ' +
                 (enabled ? 'checked' : '') + ' onchange="UpdateGroupField(' + idx + ', \'enabled\', this.checked)"> Enabled</label>';
             html += '<select class="form-select form-select-sm" style="width:auto;" onchange="UpdateGroupField(' + idx + ', \'channels\', parseInt(this.value))">';
-            [2, 1, 4, 6, 8].forEach(function (ch) {
-                html += '<option value="' + ch + '"' + (ig.channels == ch ? ' selected' : '') + '>' + ch + ' ch</option>';
+            // On a Mac or Windows computer the mix is stereo.  A group made for
+            // more keeps saying so, and plays in stereo.
+            var layouts = [2, 1, 4, 6, 8];
+            if (desktopAudio) {
+                layouts = [2, 1].concat(ig.channels > 2 ? [ig.channels] : []);
+            }
+            layouts.forEach(function (ch) {
+                var label = desktopAudio && ch < 3 ? (ch === 1 ? 'Mono' : 'Stereo') : ch + ' ch';
+                html += '<option value="' + ch + '"' + (ig.channels == ch ? ' selected' : '') + '>' + label + '</option>';
             });
             html += '</select>';
             html += '<div style="margin-left:auto;display:flex;gap:0.5rem;">';
@@ -626,10 +675,11 @@
                     var pathVol = routing[String(og.id)] ? (routing[String(og.id)].volume || 100) : 100;
                     var pathMute = routing[String(og.id)] ? (routing[String(og.id)].mute || false) : false;
                     html += '<div class="form-check" style="display:inline-flex;align-items:center;gap:4px;">';
-                    html += '<input class="form-check-input" type="checkbox" ' +
+                    var boxId = 'igOut_' + idx + '_' + og.id;
+                    html += '<input class="form-check-input" type="checkbox" id="' + boxId + '" ' +
                         (checked ? 'checked' : '') +
                         ' onchange="ToggleOutput(' + idx + ', ' + og.id + ', this.checked)">';
-                    html += '<label class="form-check-label">' + EscapeHtml(og.name || 'Group ' + og.id) + '</label>';
+                    html += '<label class="form-check-label" for="' + boxId + '">' + EscapeHtml(og.name || 'Group ' + og.id) + '</label>';
                     if (checked && pathVol < 100) {
                         html += ' <small class="text-muted">(' + pathVol + '%)</small>';
                     }
@@ -659,17 +709,24 @@
             // Type selector
             html += '<td><select class="form-select form-select-sm" style="width:auto;" ' +
                 'onchange="UpdateMemberField(' + groupIdx + ',' + memberIdx + ',\'type\',this.value); RenderAll();">';
-            html += '<option value="fppd_stream"' + (type === 'fppd_stream' ? ' selected' : '') + '>fppd Stream</option>';
-            html += '<option value="capture"' + (type === 'capture' ? ' selected' : '') + '>ALSA Capture</option>';
-            html += '<option value="pw_source"' + (type === 'pw_source' ? ' selected' : '') + '>PipeWire Source</option>';
-            html += '<option value="aes67_receive"' + (type === 'aes67_receive' ? ' selected' : '') + '>AES67 Receive</option>';
-            html += '<option value="opus_rtp_receive"' + (type === 'opus_rtp_receive' ? ' selected' : '') + '>Opus RTP Receive</option>';
-            html += '<option value="vban_receive"' + (type === 'vban_receive' ? ' selected' : '') + '>VBAN Receive</option>';
+            var types = {
+                fppd_stream: 'fppd Stream', capture: 'ALSA Capture', pw_source: 'PipeWire Source',
+                aes67_receive: 'AES67 Receive', opus_rtp_receive: 'Opus RTP Receive', vban_receive: 'VBAN Receive'
+            };
+            Object.keys(types).forEach(function (t) {
+                // A computer mixes only what FPP plays.  A source of another
+                // kind, from a Pi's backup, stays as it is, and silent.
+                if (!desktopAudio || t === 'fppd_stream' || t === type) {
+                    html += '<option value="' + t + '"' + (type === t ? ' selected' : '') + '>' + types[t] + '</option>';
+                }
+            });
             html += '</select></td>';
 
             // Source selector
             html += '<td>';
-            if (type === 'fppd_stream') {
+            if (desktopAudio && type !== 'fppd_stream') {
+                html += '<span class="text-body-secondary small">Not available on this computer</span>';
+            } else if (type === 'fppd_stream') {
                 var curSrc = mbr.sourceId || 'fppd_stream_1';
                 html += '<select class="form-select form-select-sm" style="width:auto;" ' +
                     'onchange="UpdateMemberField(' + groupIdx + ',' + memberIdx + ',\'sourceId\',this.value)">';
@@ -888,6 +945,21 @@
             if (!inputGroups.inputGroups[groupIdx].members) {
                 inputGroups.inputGroups[groupIdx].members = [];
             }
+            if (desktopAudio) {
+                // The first stream the group doesn't have yet
+                var used = inputGroups.inputGroups[groupIdx].members.map(function (m) { return m.sourceId; });
+                var slot = 1;
+                while (slot < 5 && used.indexOf('fppd_stream_' + slot) !== -1) slot++;
+                inputGroups.inputGroups[groupIdx].members.push({
+                    type: 'fppd_stream',
+                    sourceId: 'fppd_stream_' + slot,
+                    name: 'Media Stream ' + slot,
+                    volume: 100,
+                    mute: false
+                });
+                RenderAll();
+                return;
+            }
             inputGroups.inputGroups[groupIdx].members.push({
                 type: "capture",
                 cardId: "",
@@ -914,7 +986,7 @@
             mbr.volume = volume;
 
             // Don't send real-time API for fppd_stream (no loopback node)
-            if (mbr.type === 'fppd_stream') return;
+            if (mbr.type === 'fppd_stream' && !desktopAudio) return;
 
             // If muted, save the new volume but don't send it to PipeWire
             // (PipeWire node stays at 0 until unmuted)
@@ -954,7 +1026,7 @@
             // Send real-time mute/unmute to PipeWire via the volume API.
             // Mute = volume 0, unmute = restore saved volume.
             // fppd_stream members don't have loopback nodes.
-            if (mbr.type === 'fppd_stream') return;
+            if (mbr.type === 'fppd_stream' && !desktopAudio) return;
 
             var effectiveVol = mbr.mute ? 0 : (mbr.volume !== undefined ? mbr.volume : 100);
             var groupId = inputGroups.inputGroups[groupIdx].id;

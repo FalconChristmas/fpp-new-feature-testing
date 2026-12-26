@@ -15,6 +15,7 @@
 #include "DesktopAudioGroups.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <map>
 #include <mutex>
@@ -33,6 +34,8 @@ namespace {
 std::mutex s_lock;
 Json::Value s_groups(Json::arrayValue);  // as they play
 Json::Value s_saved(Json::arrayValue);   // as the file last had them
+Json::Value s_inputs(Json::arrayValue);
+int s_calibrating = 0;                   // the slot; 0 for none
 const char* const kLive[] = { "volume", "mute", "delayMs", "eq" };
 
 // As the web pages and the PipeWire graph name nodes.
@@ -54,6 +57,11 @@ std::string Text(const Json::Value& o, const char* key) {
     return o.isObject() && o[key].isString() ? o[key].asString() : "";
 }
 
+// How loud a member of an input group, or a route, is: on an appliance these
+// are linear, and go to 100%.
+double LinearGain(const Json::Value& o) {
+    return Flag(o, "mute", false) ? 0.0 : std::clamp(Number(o, "volume", 100.0), 0.0, 100.0) / 100.0;
+}
 double Gain(const Json::Value& o) {
     // PipeWire's volumes are on the same cubic scale, and go to 150%.
     double v = std::clamp(Number(o, "volume", 100.0), 0.0, 150.0) / 100.0;
@@ -90,6 +98,86 @@ DesktopAudioMixer::Side SideOf(const Json::Value& member, int side) {
         }
     }
     return side ? S::Right : S::Left;
+}
+
+std::vector<DesktopAudioMixer::Band> Bands(const Json::Value& eq) {
+    std::vector<DesktopAudioMixer::Band> bands;
+    if (Flag(eq, "enabled", false) && eq["bands"].isArray()) {
+        for (const auto& band : eq["bands"]) {
+            bands.push_back({ FilterType(Text(band, "type")), Number(band, "freq", 1000.0), Number(band, "q", 1.0), Number(band, "gain", 0.0) });
+        }
+    }
+    return bands;
+}
+
+// A mix is known by its output group's id.
+std::string MixName(double id) {
+    return "g" + std::to_string((int)id);
+}
+
+DesktopAudioMixer::Routing RoutingLocked() {
+    using Mixer = DesktopAudioMixer;
+    Mixer::Routing routing;
+    std::array<bool, Mixer::SLOTS> routed{};
+    for (const auto& group : s_inputs) {
+        if (!group.isObject() || !Flag(group, "enabled", false) || !group["members"].isArray()) {
+            continue;
+        }
+        Mixer::Bus bus;
+        bool any = false;
+        for (const auto& member : group["members"]) {
+            // The other kinds are an appliance's.
+            if (Text(member, "type") != "fppd_stream") {
+                continue;
+            }
+            const std::string source = Text(member, "sourceId");
+            int slot = source.empty() ? 1 : atoi(source.substr(source.find_last_of('_') + 1).c_str());
+            if (slot >= 1 && slot < Mixer::SLOTS) {
+                routed[slot] = any = true;
+                bus.send[slot] = std::max(bus.send[slot], LinearGain(member));
+            }
+        }
+        if (!any) {
+            continue;
+        }
+        bus.key = std::to_string((int)Number(group, "id", 0));
+        bus.meter = "fpp_input_" + Slug(Text(group, "name"));
+        bus.mono = Number(group, "channels", 2) == 1;
+        bus.gain = Gain(group);
+        if (group["effects"].isObject()) {
+            bus.eq = Bands(group["effects"]["eq"]);
+        }
+        if (group["outputs"].isArray()) {
+            for (const auto& out : group["outputs"]) {
+                if (out.isNumeric()) {
+                    const Json::Value& paths = group["routing"];
+                    const std::string id = std::to_string((int)out.asDouble());
+                    bus.to.push_back({ MixName(out.asDouble()), paths.isObject() ? LinearGain(paths[id]) : 1.0 });
+                }
+            }
+        }
+        routing.buses.push_back(std::move(bus));
+    }
+    if (routed[1]) {
+        for (int slot = 2; slot < Mixer::SLOTS; slot++) {
+            for (auto& bus : routing.buses) {
+                if (!routed[slot]) {
+                    bus.send[slot] = bus.send[1];
+                }
+            }
+            routed[slot] = true;
+        }
+    }
+    for (int slot = 0; slot < Mixer::SLOTS; slot++) {
+        routing.direct[slot] = !routed[slot];
+    }
+    if (s_calibrating > 0 && s_calibrating < Mixer::SLOTS) {
+        routing.direct[s_calibrating] = true;
+        for (auto& bus : routing.buses) {
+            bus.send[s_calibrating] = 0.0;
+        }
+    }
+    return routing;
 }
 
 // The group with this id in `groups`, or its member with this card.
@@ -141,32 +229,48 @@ void ConfigureLocked() {
             }
             DesktopAudioMixer::Member m;
             m.card = card;
+            m.mix = MixName(Number(group, "id", 0));
             m.name = Text(member, "cardName");
             m.gain = Gain(group) * Gain(member);
             m.delayMs = Number(member, "delayMs", 0.0);
             m.left = SideOf(member, 0);
             m.right = SideOf(member, 1);
             m.meter = prefix + Slug(card);
-            const Json::Value& eq = member["eq"];
-            if (Flag(eq, "enabled", false) && eq["bands"].isArray()) {
-                for (const auto& band : eq["bands"]) {
-                    m.eq.push_back({ FilterType(Text(band, "type")), Number(band, "freq", 1000.0), Number(band, "q", 1.0), Number(band, "gain", 0.0) });
-                }
-            }
+            m.eq = Bands(member["eq"]);
             members.push_back(std::move(m));
         }
     }
-    DesktopAudioMixer::Instance().Configure(std::move(members));
+    DesktopAudioMixer::Instance().Configure(std::move(members), RoutingLocked());
 }
 
-void Load(const std::string& file) {
-    Json::Value root;
+std::string OutputsFile() {
+    return FPP_DIR_CONFIG("/pipewire-audio-groups.json");
+}
+std::string InputsFile() {
+    return FPP_DIR_CONFIG("/pipewire-input-groups.json");
+}
+
+// False, and nothing changes, when it is half-written or broken by hand.
+bool Read(const std::string& file, Json::Value& root) {
     if (FileExists(file) && !LoadJsonFromFile(file, root)) {
-        // Half-written, or broken by hand: keep what plays.
-        LogWarn(VB_MEDIAOUT, "Can't read %s; the audio output groups stay as they were\n", file.c_str());
+        LogWarn(VB_MEDIAOUT, "Can't read %s; the audio groups stay as they were\n", file.c_str());
+        return false;
+    }
+    return true;
+}
+
+void LoadInputsLocked() {
+    Json::Value root;
+    if (Read(InputsFile(), root)) {
+        s_inputs = root.isObject() && root["inputGroups"].isArray() ? root["inputGroups"] : Json::Value(Json::arrayValue);
+    }
+}
+
+void LoadOutputsLocked() {
+    Json::Value root;
+    if (!Read(OutputsFile(), root)) {
         return;
     }
-    std::lock_guard<std::mutex> lock(s_lock);
     Json::Value saved = root.isObject() && root["groups"].isArray() ? root["groups"] : Json::Value(Json::arrayValue);
     Json::Value groups = saved;
     for (auto& group : groups) {
@@ -185,14 +289,26 @@ void Load(const std::string& file) {
     }
     s_groups = groups;
     s_saved = saved;
-    ConfigureLocked();
 }
 }
 
 void DesktopAudioGroups::Init() {
-    const std::string file = FPP_DIR_CONFIG("/pipewire-audio-groups.json");
-    FileMonitor::INSTANCE.AddFile("DesktopAudioGroups", file, [file]() { Load(file); });
-    Load(file);
+    FileMonitor::INSTANCE.AddFile("DesktopAudioGroups", OutputsFile(), Reload);
+    FileMonitor::INSTANCE.AddFile("DesktopAudioGroups", InputsFile(), Reload);
+    Reload();
+}
+
+void DesktopAudioGroups::Reload() {
+    std::lock_guard<std::mutex> lock(s_lock);
+    LoadOutputsLocked();
+    LoadInputsLocked();
+    ConfigureLocked();
+}
+
+void DesktopAudioGroups::Calibrate(int slot) {
+    std::lock_guard<std::mutex> lock(s_lock);
+    s_calibrating = slot;
+    ConfigureLocked();
 }
 
 bool DesktopAudioGroups::Update(const Json::Value& change, std::string* error) {

@@ -137,6 +137,8 @@
 				"disableAudioVolumeSlider",
 				"DesktopAudioMixer",
 				"DesktopAudioGroups",
+				"DesktopInputMixing",
+				"DesktopRoutingMatrix",
 				"PipeWireKeepOutputOpen",
 				"globalMediaOffset",
 				"AudioCardAliases"
@@ -1468,6 +1470,8 @@
 			"children": {
 				"1": [
 					"DesktopAudioGroups",
+					"DesktopInputMixing",
+					"DesktopRoutingMatrix",
 					"PipeWireKeepOutputOpen"
 				]
 			}
@@ -1481,6 +1485,34 @@
 			"icon": "fas fa-layer-group",
 			"buttonText": "Configure Output Audio Groups",
 			"modalTitle": "Audio Output Groups",
+			"platforms": [
+				"MacOS",
+				"Windows"
+			]
+		},
+		"DesktopInputMixing": {
+			"name": "DesktopInputMixing",
+			"description": "Input Mixing",
+			"tip": "Group what FPP plays into input groups, each with its own volume and EQ, and choose which Audio Output Groups each one goes to.  With none, every output group plays everything.",
+			"type": "modal",
+			"modalUrl": "pipewire-input-mixing.php?modal=1",
+			"icon": "fas fa-sliders-h",
+			"buttonText": "Configure Input Mixing",
+			"modalTitle": "Input Mixing",
+			"platforms": [
+				"MacOS",
+				"Windows"
+			]
+		},
+		"DesktopRoutingMatrix": {
+			"name": "DesktopRoutingMatrix",
+			"description": "Routing Matrix",
+			"tip": "Every connection from an input group to an output group, with its volume and mute, the input groups' EQ, and presets that change it all at once.",
+			"type": "modal",
+			"modalUrl": "pipewire-routing-matrix.php?modal=1",
+			"icon": "fas fa-th",
+			"buttonText": "Configure Routing Matrix",
+			"modalTitle": "Routing Matrix",
 			"platforms": [
 				"MacOS",
 				"Windows"

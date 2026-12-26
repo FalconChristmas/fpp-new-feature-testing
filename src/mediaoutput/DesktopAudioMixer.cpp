@@ -54,6 +54,12 @@ constexpr double kFarOff = 240.0;
 constexpr int kFarOffBlocks = 3;
 // A change of place in the mix fades over this many frames of the device.
 constexpr int kFade = 480;
+// A level goes this much of the rest of the way to a new one each frame (3 ms),
+// and is there when it is this close.
+constexpr float kLevelStep = 1.0f / 144.0f;
+constexpr float kLevelThere = 1e-5f;
+// An input group that was taken away has faded out by then.
+constexpr uint64_t kGoneMs = 200;
 // The reference's times still say where it is for this long.
 constexpr int64_t kLineNs = 200000000;
 // The mix is made this much further ahead than the devices' times ask for.
@@ -183,7 +189,10 @@ bool DesktopAudioMixer::Enabled() {
 }
 
 DesktopAudioMixer::DesktopAudioMixer() :
-    m_ring((size_t)RING * 2), m_scratch(BLOCK * 2) {
+    m_scratch(BLOCK * 2) {
+    for (auto& level : m_direct) {
+        level.target = 1.0f;
+    }
     for (auto& out : m_outputs) {
         out.mixer = this;
     }
@@ -214,10 +223,11 @@ void DesktopAudioMixer::RemoveSource(int slot) {
     }
 }
 
-void DesktopAudioMixer::Configure(std::vector<Member> members) {
+void DesktopAudioMixer::Configure(std::vector<Member> members, Routing routing) {
     {
         std::lock_guard<std::mutex> lock(m_configLock);
         m_config = std::move(members);
+        m_routing = std::move(routing);
     }
     s_changed = true;
     AudioOutputStream::WakeWorker();
@@ -280,13 +290,163 @@ void DesktopAudioMixer::SetWarnings(std::vector<std::string> warnings) {
     m_warnings = std::move(warnings);
 }
 
+void DesktopAudioMixer::Equalizer::Set(const std::vector<Band>& bands, int rate) {
+    if (m_set == bands) {
+        return;
+    }
+    m_set = bands;
+    int n = std::min((int)bands.size(), MAX_BANDS);
+    m_seq.fetch_add(1);
+    for (int b = 0; b < n; b++) {
+        auto c = Biquad(bands[b], rate);
+        for (int k = 0; k < 5; k++) {
+            m_coef[b * 5 + k].store(c[k]);
+        }
+    }
+    m_bands.store(n);
+    m_seq.fetch_add(1);
+}
+
+// The mix with this name, made if there is none yet.  Null when there are too many.
+DesktopAudioMixer::MixSlot* DesktopAudioMixer::MixFor(const std::string& key) {
+    MixSlot* slot = nullptr;
+    for (auto& mix : m_mixes) {
+        if (mix.used && mix.key == key) {
+            return &mix;
+        }
+        if (!mix.used && !slot) {
+            slot = &mix;
+        }
+    }
+    if (!slot) {
+        LogWarn(VB_MEDIAOUT, "Audio mixer: more than %d output groups play; the rest are silent\n", MAX_MIXES);
+        return nullptr;
+    }
+    slot->ring.resize((size_t)RING * 2);
+    slot->key = key;
+    slot->used = true;
+    // What goes into it is set before it is made, so it starts right.
+    SetRouting();
+    slot->active.store(true);
+    return slot;
+}
+
+// Have the buses and what they feed be what the configuration says.
+void DesktopAudioMixer::SetRouting() {
+    Routing routing;
+    {
+        std::lock_guard<std::mutex> lock(m_configLock);
+        routing = m_routing;
+    }
+    auto set = [](Level& level, double gain) {
+        level.target.store((float)std::max(0.0, gain), std::memory_order_relaxed);
+    };
+    for (int slot = 0; slot < SLOTS; slot++) {
+        set(m_direct[slot], routing.direct[slot] ? 1.0 : 0.0);
+    }
+    for (auto& bus : m_buses) {
+        if (bus.active.load() && !bus.goneMs &&
+            std::none_of(routing.buses.begin(), routing.buses.end(), [&](auto& b) { return b.key == bus.key; })) {
+            for (auto& to : bus.to) {
+                set(to, 0.0);
+            }
+            bus.goneMs = NowMs();
+        }
+    }
+    for (const Bus& b : routing.buses) {
+        BusSlot* bus = nullptr;
+        for (auto& other : m_buses) {
+            if (other.active.load() ? other.key == b.key : !bus) {
+                bus = &other;
+                if (other.active.load()) {
+                    break;
+                }
+            }
+        }
+        if (!bus) {
+            LogWarn(VB_MEDIAOUT, "Audio mixer: more than %d input groups; the rest are silent\n", MAX_BUSES);
+            break;
+        }
+        const bool fresh = !bus->active.load();
+        {
+            std::lock_guard<std::mutex> lock(m_statusLock);
+            bus->key = b.key;
+            bus->meter = b.meter;
+        }
+        bus->goneMs = 0;
+        for (int slot = 0; slot < SLOTS; slot++) {
+            set(bus->send[slot], b.send[slot]);
+        }
+        set(bus->mono, b.mono ? 1.0 : 0.0);
+        set(bus->gain, b.gain);
+        bus->eq.Set(b.eq, RATE);
+        for (int m = 0; m < MAX_MIXES; m++) {
+            double gain = 0.0;
+            for (auto& [key, g] : b.to) {
+                if (m_mixes[m].used && m_mixes[m].key == key) {
+                    gain = g;
+                }
+            }
+            set(bus->to[m], gain);
+        }
+        if (fresh) {
+            bus->part.resize(BLOCK * 2);
+            for (auto& to : bus->to) {
+                to.cur = 0.0f;  // it fades in as it is, once
+            }
+            for (auto& send : bus->send) {
+                Snap(send);
+            }
+            Snap(bus->mono);
+            Snap(bus->gain);
+            bus->active.store(true);
+        }
+    }
+}
+
+// Free the mixes no card plays any more, and the buses that have faded out.
+void DesktopAudioMixer::Retire(uint64_t now) {
+    std::vector<MixSlot*> mixes;
+    std::vector<BusSlot*> buses;
+    for (auto& mix : m_mixes) {
+        if (mix.used && std::none_of(m_outputs.begin(), m_outputs.end(), [&](auto& out) {
+                return out.ownFeeds && std::any_of(out.ownFeeds->begin(), out.ownFeeds->end(), [&](auto& f) { return f->ring == mix.ring.data(); });
+            })) {
+            mix.active.store(false);
+            mixes.push_back(&mix);
+        }
+    }
+    for (auto& bus : m_buses) {
+        if (bus.goneMs && now - bus.goneMs >= kGoneMs) {
+            bus.active.store(false);
+            buses.push_back(&bus);
+        }
+    }
+    if (mixes.empty() && buses.empty()) {
+        return;
+    }
+    for (auto& out : m_outputs) {
+        WaitNotRendering(out);
+    }
+    for (auto* mix : mixes) {
+        std::fill(mix->ring.begin(), mix->ring.end(), 0.0f);
+        mix->used = false;
+    }
+    std::lock_guard<std::mutex> lock(m_statusLock);
+    for (auto* bus : buses) {
+        bus->goneMs = 0;
+        bus->key.clear();
+        bus->meter.clear();
+    }
+}
+
 void DesktopAudioMixer::SetFeeds(Output& out, const std::vector<Member>& members) {
     auto feeds = std::make_unique<Feeds>();
     bool same = out.ownFeeds && out.ownFeeds->size() == members.size();
     for (size_t i = 0; i < members.size(); i++) {
         const Member& m = members[i];
         // The meter's name tells the groups a card is in apart.
-        std::string key = m.meter + "\n" + m.card;
+        std::string key = m.mix + "\n" + m.meter + "\n" + m.card;
         while (std::any_of(feeds->begin(), feeds->end(), [&](auto& f) { return f->key == key; })) {
             key += "\n";
         }
@@ -302,25 +462,16 @@ void DesktopAudioMixer::SetFeeds(Output& out, const std::vector<Member>& members
             feed = std::make_shared<Feed>();
             feed->key = key;
             feed->meter = m.meter;
+            if (MixSlot* mix = MixFor(m.mix)) {
+                feed->ring = mix->ring.data();
+            }
         }
         same = same && (*out.ownFeeds)[i] == feed;
         feed->gain.store((float)std::max(0.0, m.gain), std::memory_order_relaxed);
         feed->delay.store((int64_t)std::llround(std::clamp(m.delayMs, 0.0, (double)MAX_DELAY_MS) * RATE / 1000.0), std::memory_order_relaxed);
         feed->left.store(m.left, std::memory_order_relaxed);
         feed->right.store(m.right, std::memory_order_relaxed);
-        if (feed->eq != m.eq) {
-            feed->eq = m.eq;
-            int n = std::min((int)m.eq.size(), MAX_BANDS);
-            feed->eqSeq.fetch_add(1);
-            for (int b = 0; b < n; b++) {
-                auto c = Biquad(m.eq[b], out.device->Rate());
-                for (int k = 0; k < 5; k++) {
-                    feed->eqCoef[b * 5 + k].store(c[k]);
-                }
-            }
-            feed->eqBands.store(n);
-            feed->eqSeq.fetch_add(1);
-        }
+        feed->eq.Set(m.eq, out.device->Rate());
         feeds->push_back(std::move(feed));
     }
     if (!same) {
@@ -425,7 +576,10 @@ void DesktopAudioMixer::CloseAll(const char* why) {
     if (any) {
         // What the next sound's delays reach back to is silence, and it starts
         // with no more latency than it needs.
-        std::fill(m_ring.begin(), m_ring.end(), 0.0f);
+        for (auto& mix : m_mixes) {
+            std::fill(mix.ring.begin(), mix.ring.end(), 0.0f);
+        }
+        m_snap = true;
         m_leadFrames = 0;
         m_posNs.store(0);
     }
@@ -434,6 +588,7 @@ void DesktopAudioMixer::CloseAll(const char* why) {
 void DesktopAudioMixer::Reconcile() {
     uint64_t now = NowMs();
     std::vector<Want> wants = Wanted();
+    SetRouting();
     auto wanted = [&](const Output& out) {
         return std::any_of(wants.begin(), wants.end(), [&](auto& w) { return w.id == out.id; });
     };
@@ -540,6 +695,7 @@ void DesktopAudioMixer::Reconcile() {
         LogWarn(VB_MEDIAOUT, "Audio mixer: no output device (%s); the show goes on without sound\n", error.c_str());
         OpenTimer();
     }
+    Retire(now);
     if (!real) {
         auto warnings = m_warnings;
         if (std::find(warnings.begin(), warnings.end(), kNoDeviceWarning) == warnings.end()) {
@@ -631,6 +787,11 @@ std::vector<std::pair<std::string, float>> DesktopAudioMixer::PeakLevels() {
         levels.emplace_back("fppd_stream_" + std::to_string(slot), std::min(1.0f, m_sourcePeaks[slot].exchange(0.0f)));
     }
     std::lock_guard<std::mutex> lock(m_statusLock);
+    for (auto& bus : m_buses) {
+        if (!bus.meter.empty()) {
+            levels.emplace_back(bus.meter, std::min(1.0f, bus.peak.exchange(0.0f)));
+        }
+    }
     for (auto& out : m_outputs) {
         if (out.ownFeeds) {
             for (auto& f : *out.ownFeeds) {
@@ -665,20 +826,131 @@ void DesktopAudioMixer::Render(void* ctx, float* stereo, uint32_t frames, int64_
     out.rendering.store(false);
 }
 
+// `from` at `level`, added to `to`.
+void DesktopAudioMixer::Add(float* to, const float* from, uint32_t frames, Level& level) {
+    const float target = level.target.load(std::memory_order_relaxed);
+    float cur = level.cur;
+    uint32_t f = 0;
+    for (; f < frames && cur != target; f++) {
+        cur += (target - cur) * kLevelStep;
+        if (std::fabs(target - cur) < kLevelThere) {
+            cur = target;
+        }
+        to[2 * f] += from[2 * f] * cur;
+        to[2 * f + 1] += from[2 * f + 1] * cur;
+    }
+    level.cur = cur;
+    if (cur == 0.0f) {
+        return;
+    }
+    for (uint32_t i = f * 2; i < frames * 2; i++) {
+        to[i] += from[i] * cur;
+    }
+}
+
 void DesktopAudioMixer::Mix(int64_t at, uint32_t frames, int64_t deviceNs, int64_t heardNs) {
     // The callers keep `frames` from running past the ring's end.
-    float* to = m_ring.data() + (size_t)(at & (RING - 1)) * 2;
-    std::memset(to, 0, (size_t)frames * 2 * sizeof(float));
-    for (size_t slot = 0; slot < m_sources.size(); slot++) {
-        if (Source* s = m_sources[slot].load()) {
-            s->MixPull(m_scratch.data(), frames, deviceNs, heardNs);
-            float peak = 0.0f;
-            for (uint32_t i = 0; i < frames * 2; i++) {
-                to[i] += m_scratch[i];
-                peak = std::max(peak, std::fabs(m_scratch[i]));
+    const size_t offset = (size_t)(at & (RING - 1)) * 2, samples = (size_t)frames * 2;
+    std::array<MixSlot*, MAX_MIXES> mixes{};
+    std::array<BusSlot*, MAX_BUSES> buses{};
+    for (int m = 0; m < MAX_MIXES; m++) {
+        if (m_mixes[m].active.load()) {
+            mixes[m] = &m_mixes[m];
+            std::memset(mixes[m]->ring.data() + offset, 0, samples * sizeof(float));
+        }
+    }
+    const bool snap = m_snap.exchange(false);
+    if (snap) {
+        for (auto& level : m_direct) {
+            Snap(level);
+        }
+    }
+    for (int b = 0; b < MAX_BUSES; b++) {
+        if (m_buses[b].active.load()) {
+            BusSlot& bus = *(buses[b] = &m_buses[b]);
+            std::memset(bus.part.data(), 0, samples * sizeof(float));
+            if (snap) {
+                std::for_each(bus.send.begin(), bus.send.end(), Snap);
+                std::for_each(bus.to.begin(), bus.to.end(), Snap);
+                Snap(bus.mono);
+                Snap(bus.gain);
             }
-            if (peak > m_sourcePeaks[slot].load(std::memory_order_relaxed)) {
-                m_sourcePeaks[slot].store(peak, std::memory_order_relaxed);
+        }
+    }
+
+    for (int slot = 0; slot < SLOTS; slot++) {
+        Source* s = m_sources[slot].load();
+        if (!s) {
+            Snap(m_direct[slot]);
+            for (auto* bus : buses) {
+                if (bus) {
+                    Snap(bus->send[slot]);
+                }
+            }
+            continue;
+        }
+        s->MixPull(m_scratch.data(), frames, deviceNs, heardNs);
+        float peak = m_sourcePeaks[slot].load(std::memory_order_relaxed);
+        for (size_t i = 0; i < samples; i++) {
+            peak = std::max(peak, std::fabs(m_scratch[i]));
+        }
+        m_sourcePeaks[slot].store(peak, std::memory_order_relaxed);
+        const float direct = m_direct[slot].cur;
+        float after = direct;
+        for (auto* mix : mixes) {
+            if (!mix) {
+                continue;
+            }
+            float* to = mix->ring.data() + offset;
+            if (mix->key.empty()) {
+                for (size_t i = 0; i < samples; i++) {
+                    to[i] += m_scratch[i];
+                }
+            } else {
+                m_direct[slot].cur = direct;  // the same for each
+                Add(to, m_scratch.data(), frames, m_direct[slot]);
+                after = m_direct[slot].cur;
+            }
+        }
+        m_direct[slot].cur = after;
+        for (auto* bus : buses) {
+            if (bus) {
+                Add(bus->part.data(), m_scratch.data(), frames, bus->send[slot]);
+            }
+        }
+    }
+
+    for (auto* bus : buses) {
+        if (!bus) {
+            continue;
+        }
+        float* x = bus->part.data();
+        if (bus->mono.cur != 0.0f || !bus->mono.Settled()) {
+            // Both sides' half, and from there to what they were.
+            for (uint32_t f = 0; f < frames; f++) {
+                float target = bus->mono.target.load(std::memory_order_relaxed), &m = bus->mono.cur;
+                m += (target - m) * kLevelStep;
+                if (std::fabs(target - m) < kLevelThere) {
+                    m = target;
+                }
+                float mid = 0.5f * (x[2 * f] + x[2 * f + 1]);
+                x[2 * f] += m * (mid - x[2 * f]);
+                x[2 * f + 1] += m * (mid - x[2 * f + 1]);
+            }
+        }
+        bus->eq.Run(x, frames);
+        std::memset(m_scratch.data(), 0, samples * sizeof(float));
+        Add(m_scratch.data(), x, frames, bus->gain);
+        float peak = bus->peak.load(std::memory_order_relaxed);
+        for (size_t i = 0; i < samples; i++) {
+            peak = std::max(peak, std::fabs(m_scratch[i]));
+        }
+        bus->peak.store(peak, std::memory_order_relaxed);
+        for (int m = 0; m < MAX_MIXES; m++) {
+            if (mixes[m] && !mixes[m]->key.empty()) {
+                Add(mixes[m]->ring.data() + offset, m_scratch.data(), frames, bus->to[m]);
+            } else {
+                Snap(bus->to[m]);
             }
         }
     }
@@ -698,7 +970,11 @@ void DesktopAudioMixer::MixUpTo(int64_t end, double pos, int64_t deviceNs, int64
     }
     while (head < resume) {
         uint32_t n = part(resume - head, RING);
-        std::memset(m_ring.data() + (size_t)(head & (RING - 1)) * 2, 0, (size_t)n * 2 * sizeof(float));
+        for (auto& mix : m_mixes) {
+            if (mix.active.load()) {
+                std::memset(mix.ring.data() + (size_t)(head & (RING - 1)) * 2, 0, (size_t)n * 2 * sizeof(float));
+            }
+        }
         head += n;
     }
     while (head < end) {
@@ -751,7 +1027,7 @@ double DesktopAudioMixer::Follow(Output& out, uint32_t frames, int64_t nowNs, in
 
 // `frames` of the mix from `pos` on, at `step` mixed frames each; silence for
 // what isn't in the ring (yet, or any more).
-void DesktopAudioMixer::Read(Output& out, float* stereo, uint32_t frames, double pos, double step, bool* missing) {
+void DesktopAudioMixer::Read(Output& out, const float* ring, float* stereo, uint32_t frames, double pos, double step, bool* missing) {
     const int64_t first = (int64_t)std::floor(pos);
     const bool plain = step == 1.0 && pos == (double)first;
     const int taps = out.taps, half = taps / 2;
@@ -767,7 +1043,7 @@ void DesktopAudioMixer::Read(Output& out, float* stereo, uint32_t frames, double
             n = std::min(n, oldest - at);
         } else if (at < head) {
             n = std::min(n, head - at);
-            std::memcpy(x + done * 2, m_ring.data() + in * 2, (size_t)n * 2 * sizeof(float));
+            std::memcpy(x + done * 2, ring + in * 2, (size_t)n * 2 * sizeof(float));
             done += n;
             continue;
         } else {
@@ -800,6 +1076,62 @@ void DesktopAudioMixer::Read(Output& out, float* stereo, uint32_t frames, double
     }
 }
 
+void DesktopAudioMixer::Equalizer::Chain::Run(const float* in, float* out, uint32_t frames) {
+    if (in != out) {
+        std::memcpy(out, in, (size_t)frames * 2 * sizeof(float));
+    }
+    for (int b = 0; b < bands; b++) {
+        const double* c = &coef[b * 5];
+        for (int side = 0; side < 2; side++) {
+            double* z = &state[b * 4 + side * 2];
+            double z0 = z[0], z1 = z[1];
+            for (uint32_t f = 0; f < frames; f++) {
+                double x = out[2 * f + side], y = c[0] * x + z0;
+                z0 = c[1] * x - c[3] * y + z1;
+                z1 = c[2] * x - c[4] * y;
+                out[2 * f + side] = (float)y;
+            }
+            // Too small to hear, but slow to compute with.
+            z[0] = std::fabs(z0) < 1e-20 ? 0.0 : z0;
+            z[1] = std::fabs(z1) < 1e-20 ? 0.0 : z1;
+        }
+    }
+}
+
+// `frames` is a BLOCK at most.
+void DesktopAudioMixer::Equalizer::Run(float* stereo, uint32_t frames) {
+    if (uint32_t seq = m_seq.load(); seq != m_seen && !(seq & 1) && !m_fadeLeft) {
+        int bands = m_bands.load();
+        std::array<double, MAX_BANDS * 5> coef;
+        for (int k = 0; k < bands * 5; k++) {
+            coef[k] = m_coef[k].load();
+        }
+        if (m_seq.load() == seq) {
+            if (m_ran) {
+                m_old = m_now;
+                m_fadeLeft = kFade;
+            }
+            // A band that wasn't there starts from rest.
+            for (int k = m_now.bands * 4; k < bands * 4; k++) {
+                m_now.state[k] = 0.0;
+            }
+            m_now.coef = coef;
+            m_now.bands = bands;
+            m_seen = seq;
+        }
+    }
+    m_ran = true;
+    if (m_fadeLeft) {
+        m_old.Run(stereo, m_part.data(), frames);
+    }
+    m_now.Run(stereo, stereo, frames);
+    for (uint32_t f = 0; f < frames && m_fadeLeft; f++) {
+        float w = (float)m_fadeLeft-- / kFade;
+        stereo[2 * f] += w * (m_part[2 * f] - stereo[2 * f]);
+        stereo[2 * f + 1] += w * (m_part[2 * f + 1] - stereo[2 * f + 1]);
+    }
+}
+
 // Add `frames` of what `feed` plays to `stereo`; `left` is how many of the
 // device's block are still to come, these included.
 void DesktopAudioMixer::RenderFeed(Output& out, Feed& feed, float* stereo, uint32_t frames, uint32_t left, double pos, double step, bool* missing) {
@@ -811,11 +1143,14 @@ void DesktopAudioMixer::RenderFeed(Output& out, Feed& feed, float* stereo, uint3
         feed.fadeLeft = kFade;
         feed.curDelay = delay;
     }
+    if (!feed.ring) {
+        return;
+    }
     float* x = out.part.data();
-    Read(out, x, frames, pos - (double)feed.curDelay, step, missing);
+    Read(out, feed.ring, x, frames, pos - (double)feed.curDelay, step, missing);
     if (feed.fadeLeft) {
         bool ignored = false;
-        Read(out, out.old.data(), frames, pos - feed.fadeFrom, step, &ignored);
+        Read(out, feed.ring, out.old.data(), frames, pos - feed.fadeFrom, step, &ignored);
         for (uint32_t f = 0; f < frames && feed.fadeLeft; f++) {
             float w = (float)feed.fadeLeft-- / kFade;
             x[2 * f] += w * (out.old[2 * f] - x[2 * f]);
@@ -823,38 +1158,7 @@ void DesktopAudioMixer::RenderFeed(Output& out, Feed& feed, float* stereo, uint3
         }
     }
 
-    if (uint32_t seq = feed.eqSeq.load(); seq != feed.eqSeen && !(seq & 1)) {
-        int bands = feed.eqBands.load();
-        std::array<double, MAX_BANDS * 5> coef;
-        for (int k = 0; k < bands * 5; k++) {
-            coef[k] = feed.eqCoef[k].load();
-        }
-        if (feed.eqSeq.load() == seq) {
-            // A band that wasn't there starts from rest.
-            for (int k = feed.bands * 4; k < bands * 4; k++) {
-                feed.state[k] = 0.0;
-            }
-            feed.coef = coef;
-            feed.bands = bands;
-            feed.eqSeen = seq;
-        }
-    }
-    for (int b = 0; b < feed.bands; b++) {
-        const double* c = &feed.coef[b * 5];
-        for (int side = 0; side < 2; side++) {
-            double* z = &feed.state[b * 4 + side * 2];
-            double z0 = z[0], z1 = z[1];
-            for (uint32_t f = 0; f < frames; f++) {
-                double in = x[2 * f + side], y = c[0] * in + z0;
-                z0 = c[1] * in - c[3] * y + z1;
-                z1 = c[2] * in - c[4] * y;
-                x[2 * f + side] = (float)y;
-            }
-            // Too small to hear, but slow to compute with.
-            z[0] = std::fabs(z0) < 1e-20 ? 0.0 : z0;
-            z[1] = std::fabs(z1) < 1e-20 ? 0.0 : z1;
-        }
-    }
+    feed.eq.Run(x, frames);
 
     const Side sides[2] = { feed.left.load(std::memory_order_relaxed), feed.right.load(std::memory_order_relaxed) };
     float target = feed.gain.load(std::memory_order_relaxed);
