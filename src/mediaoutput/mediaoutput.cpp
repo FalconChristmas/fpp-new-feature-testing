@@ -484,12 +484,12 @@ int getVolume() {
     if (s_volumeApplied.load() != s_volumeRequested.load()) {
         return volume;
     }
-#ifdef PLATFORM_WINDOWS
-    return WindowsGetVolume();
-#else
     if (DesktopAudioMixer::Enabled()) {
         return volume; // FPP's own, not the device's
     }
+#ifdef PLATFORM_WINDOWS
+    return WindowsGetVolume();
+#else
     return MacOSGetVolume();
 #endif
 }
@@ -663,13 +663,15 @@ static void applyVolume(int vol) {
         OpusRTPManager::INSTANCE.SetMasterVolume(vol);
 #endif
     }
-#elif defined(PLATFORM_WINDOWS)
-    WindowsSetVolume(vol);
 #else
     if (DesktopAudioMixer::Enabled()) {
         DesktopAudioMixer::Instance().SetGain(masterVolumeGain(vol));
     } else {
+#ifdef PLATFORM_WINDOWS
+        WindowsSetVolume(vol);
+#else
         MacOSSetVolume(vol);
+#endif
     }
 #endif
 

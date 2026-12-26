@@ -64,7 +64,7 @@ include_directories(SYSTEM
     "${FPP_DEPS}/gstreamer/include/taglib"
     "${FPP_DEPS}/gstreamer/include")
 link_directories("${FPP_DEPS}/lib" "${FPP_DEPS}/gstreamer/lib")
-link_libraries(ws2_32 iphlpapi advapi32 shell32 ole32 uuid dbghelp psapi user32 gdi32 winmm)
+link_libraries(ws2_32 iphlpapi advapi32 shell32 ole32 uuid dbghelp psapi user32 gdi32 winmm avrt)
 
 # fppversion.sh rewrites its files only when the version changed.
 add_custom_target(fppversion
@@ -200,6 +200,8 @@ fpp_program(fppd
     mediaoutput/AudioLevelMonitor.cpp
     mediaoutput/AudioOutputStream.cpp
     mediaoutput/AudioSourceRegistry.cpp
+    mediaoutput/DesktopAudioMixer.cpp
+    mediaoutput/DesktopOutputStream.cpp
     mediaoutput/DrmCards.cpp
     mediaoutput/GStreamerOut.cpp
     mediaoutput/mediaoutput.cpp
@@ -213,6 +215,7 @@ fpp_program(fppd
     mediaoutput/VideoDisplay.cpp
     mediaoutput/VideoInputManager.cpp
     mediaoutput/VideoOutputManager.cpp
+    mediaoutput/WasapiDevice.cpp
     mqtt.cpp
     MultiSync.cpp
     NetworkController.cpp

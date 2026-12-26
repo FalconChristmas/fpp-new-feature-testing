@@ -31,6 +31,7 @@ extern int WindowsGetVolume();
 // As for macOS, above.
 #define HAS_DESKTOP_AUDIO_DEVICES
 #define DEFAULT_AUDIO_DEVICE "--System Default--"
+#define HAS_DESKTOP_AUDIO_MIXER
 extern std::vector<std::pair<std::string, std::string>> DesktopAudioDevices();
 #define USE_FRAMEBUFFER_SOCKET
 
