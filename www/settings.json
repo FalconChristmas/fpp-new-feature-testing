@@ -135,6 +135,7 @@
 				"WLEDAudioSyncPort",
 				"disableIPAnnouncement",
 				"disableAudioVolumeSlider",
+				"DesktopAudioMixer",
 				"PipeWireKeepOutputOpen",
 				"globalMediaOffset",
 				"AudioCardAliases"
@@ -1450,19 +1451,34 @@
 				"!Windows"
 			]
 		},
+		"DesktopAudioMixer": {
+			"name": "DesktopAudioMixer",
+			"description": "FPP Audio Mixer",
+			"gatherStats": true,
+			"tip": "New, and off by default.  FPP mixes the sound itself and sends it straight to the computer's audio output.  Songs follow each other without a gap, the lights stay closer to what is heard, and FPP's volume no longer changes the computer's own volume.  If the audio output is unplugged, the show carries on and the sound comes back when an output is available.  Changing this requires a FPPD restart.",
+			"level": 0,
+			"restart": 2,
+			"default": "0",
+			"type": "checkbox",
+			"platforms": [
+				"MacOS",
+				"Windows"
+			],
+			"children": {
+				"1": [
+					"PipeWireKeepOutputOpen"
+				]
+			}
+		},
 		"PipeWireKeepOutputOpen": {
 			"name": "PipeWireKeepOutputOpen",
 			"description": "Keep Audio Output Open",
 			"gatherStats": true,
-			"tip": "Keep FPP's audio output running all the time instead of starting it when media is about to play and stopping it a few seconds after.  Media that starts with no warning -- sound effects triggered by GPIO inputs, commands or the API -- then plays without the start-up delay, which can be most of a second on a BeagleBone.  Scheduled playlists and back-to-back media do not need this.  Costs a little CPU all the time, since the sound card never idles.",
+			"tip": "Keep FPP's audio output running all the time instead of starting it when media is about to play and stopping it a few seconds after.  Media that starts with no warning -- sound effects triggered by GPIO inputs, commands or the API -- then plays without the start-up delay, which can be most of a second on a BeagleBone or with some USB sound cards.  Scheduled playlists and back-to-back media do not need this.  Costs a little CPU all the time, since the sound card never idles.",
 			"level": 1,
 			"restart": 0,
 			"default": "0",
-			"type": "checkbox",
-			"platforms": [
-				"!MacOS",
-				"!Windows"
-			]
+			"type": "checkbox"
 		},
 		"disableUIWarnings": {
 			"name": "disableUIWarnings",
