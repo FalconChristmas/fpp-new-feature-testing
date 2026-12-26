@@ -183,6 +183,7 @@ private:
         // not asked.
         std::atomic<int64_t> reachNs{ 0 };
         std::atomic<int64_t> lastNs{ 0 };  // when it last asked
+        std::atomic<bool> served{ false }; // the mix is made far enough ahead for it
         std::atomic<float> errorFrames{ 0.0f };
         std::atomic<float> speed{ 0.0f };
         std::atomic<uint64_t> dropouts{ 0 };

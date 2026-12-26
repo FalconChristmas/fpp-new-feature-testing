@@ -934,6 +934,11 @@ void DesktopAudioMixer::RenderOutput(Output& out, float* stereo, uint32_t frames
         const bool plain = step == 1.0 && out.pos == std::floor(out.pos);
         int64_t need = plain ? (int64_t)out.pos + frames : (int64_t)(out.pos + (frames - 1) * step) + out.taps / 2 + 1;
         MixUpTo(need + m_leadFrames, out.pos, deviceNs, heardNs);
+        for (auto& other : m_outputs) {
+            if (&other == &out || other.reachNs.load()) {
+                other.served.store(true, std::memory_order_relaxed);
+            }
+        }
     } else {
         step = Follow(out, frames, now, heardNs);
         if (step == 0.0) {
@@ -951,7 +956,9 @@ void DesktopAudioMixer::RenderOutput(Output& out, float* stereo, uint32_t frames
         done += n;
     }
     out.pos += frames * step;
-    if (missing) {
+    // Until the reference knows how far ahead a device asks, there is only the
+    // silence before the sound to miss.
+    if (missing && out.served.load(std::memory_order_relaxed)) {
         out.dropouts.fetch_add(1, std::memory_order_relaxed);
     }
 
@@ -970,6 +977,7 @@ void DesktopAudioMixer::RenderOutput(Output& out, float* stereo, uint32_t frames
 
 void DesktopAudioMixer::PrepareOutput(Output& out, int deviceRate) {
     out.started = false;
+    out.served = false;
     out.pos = out.error = out.trim = 0.0;
     out.farOff = 0;
     out.lastReachNs = 0;
