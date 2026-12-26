@@ -685,9 +685,14 @@ bool WLEDAPIResponder::HandleHTTPRequest(int fd, const std::string& reqLine,
 
 // ----- JSON builders ------------------------------------------------------
 
+// The WLED version this API behaves like, the same as WLED_COMPAT_VERSION in
+// www/json/wled_common.inc.php.  Clients decide by "ver" whether they support
+// the node and which layout it sends; FPP's own version is in "release".
+static constexpr const char* WLED_COMPAT_VERSION = "0.15.4";
+
 std::string WLEDAPIResponder::BuildInfoJson() {
     Json::Value info;
-    info["ver"] = getFPPVersion();
+    info["ver"] = WLED_COMPAT_VERSION;
     info["vid"] = 0;
     info["cn"] = "FPP";
     info["release"] = getFPPVersion();
@@ -780,16 +785,15 @@ std::string WLEDAPIResponder::BuildStateJson() {
         int h = m->getHeight();
         int len = std::max(1, w) * std::max(1, h);
 
-        bool on = false;
+        // By its state alone: turned off, a model keeps its effect.
+        bool on = (int)m->getState().getState() > 0;
         std::string fxName;
         {
             std::unique_lock<std::recursive_mutex> lock(m->getRunningEffectMutex());
             if (m->getRunningEffect()) {
-                on = true;
                 fxName = m->getRunningEffect()->name();
             }
         }
-        if ((int)m->getState().getState() > 0) on = true;
         if (on) anyOn = true;
 
         int fxIdx = 0;
@@ -890,6 +894,15 @@ void WLEDAPIResponder::ApplyStatePost(const std::string& jsonBody) {
         m->setState(PixelOverlayState(on ? PixelOverlayState::Enabled
                                           : PixelOverlayState::Disabled));
     };
+    // By its state alone: turned off, a model keeps its effect.
+    auto isOn = [&](const std::string& modelName) {
+        auto m = PixelOverlayManager::INSTANCE.getModelShared(modelName);
+        return m && (int)m->getState().getState() > 0;
+    };
+    // "on" is true, false or "t", the other way from now.
+    auto isOnValue = [](const Json::Value& v) {
+        return v.isBool() || v.isNumeric() || (v.isString() && v.asString() == "t");
+    };
 
     // Read only through a const reference: a non-const operator[] inserts a
     // null member, and in jsonInt(seg["fx"], seg.isMember("fx") ? ...)
@@ -897,9 +910,9 @@ void WLEDAPIResponder::ApplyStatePost(const std::string& jsonBody) {
     // compiler's argument evaluation order.
     const Json::Value& req = root;
 
-    if (req.isMember("on") && !req.isMember("seg") &&
-        (req["on"].isBool() || req["on"].isNumeric())) {
-        bool on = jsonBool(req["on"], false);
+    if (req.isMember("on") && !req.isMember("seg") && isOnValue(req["on"])) {
+        bool on = req["on"].isString() ? std::none_of(modelNames.begin(), modelNames.end(), isOn)
+                                       : jsonBool(req["on"], false);
         for (auto& n : modelNames) applyOnOff(n, on);
     }
 
@@ -923,7 +936,9 @@ void WLEDAPIResponder::ApplyStatePost(const std::string& jsonBody) {
             if (id < 0 || id >= (int)modelNames.size()) continue;
             const std::string& modelName = modelNames[id];
 
-            if (seg["on"].isBool() || seg["on"].isNumeric()) applyOnOff(modelName, jsonBool(seg["on"], false));
+            if (isOnValue(seg["on"])) {
+                applyOnOff(modelName, seg["on"].isString() ? !isOn(modelName) : jsonBool(seg["on"], false));
+            }
 
             // Effect change via WLED `fx` index → look up name. We also
             // rebuild the args from the rest of the segment fields any
@@ -946,6 +961,13 @@ void WLEDAPIResponder::ApplyStatePost(const std::string& jsonBody) {
                         LogWarn(VB_GENERAL, "WLEDAPIResponder: effect %d is no longer offered -- ignoring\n", fxIdx);
                         continue;
                     }
+                    if (fxName == "Stop Effects" && jsonBool(seg["on"], false)) {
+                        // Also what the state gives for a model that is on
+                        // with no effect. A client restoring that sends it
+                        // with "on": stopping would turn the model off.
+                        std::unique_lock<std::recursive_mutex> lock(m->getRunningEffectMutex());
+                        if (!m->getRunningEffect()) continue;
+                    }
                 } else {
                     // A slider drag or colour pick without "fx" adjusts the
                     // effect that is running. It used to fall back to index
@@ -958,6 +980,9 @@ void WLEDAPIResponder::ApplyStatePost(const std::string& jsonBody) {
                 if (fxName.empty()) continue;
                 auto* eff = PixelOverlayEffect::GetPixelOverlayEffect(fxName);
                 if (!eff) continue;
+                // FPP's own effects aren't adjusted this way: Color Fade would
+                // start again in red and then turn the model off.
+                if (!seg.isMember("fx") && !dynamic_cast<WLEDEffect*>(eff)) continue;
 
                 std::vector<std::string> args = BuildEffectArgs(eff, seg);
                 // Through applyEffect(), not eff->apply(): it checks the

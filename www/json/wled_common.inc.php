@@ -84,8 +84,46 @@ function fpp_overlay_models()
     return is_array($models) ? $models : [];
 }
 
+// fppd's own WLED API (src/WLEDAPIResponder.cpp), which answers the apps'
+// WebSocket.  Null when it isn't there: the WLEDAPIResponder setting turns it
+// off.
+function fpp_wled_responder($path, $post = null)
+{
+    global $settings;
+    $port = intval($settings['WLEDAPIPort'] ?? 0);
+    $ch = curl_init('http://127.0.0.1:' . (($port > 0 && $port < 65536) ? $port : 32327) . $path);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 1,
+        CURLOPT_TIMEOUT        => 5,
+    ]);
+    if ($post !== null) {
+        curl_setopt_array($ch, [
+            CURLOPT_POSTFIELDS => $post,
+            CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+        ]);
+    }
+    $body = curl_exec($ch);
+    $connected = curl_errno($ch) !== CURLE_COULDNT_CONNECT;
+    curl_close($ch);
+    if ($post !== null) {
+        return $connected ? true : null;
+    }
+    $j = is_string($body) ? json_decode($body, true) : null;
+    return is_array($j) ? $j : null;
+}
+
+// The effects by their WLED number, as fppd's API has them: a retired effect's
+// place is kept as "RSVD", so it isn't /api/overlays/effects.
 function fpp_overlay_effects()
 {
+    static $list = null;
+    if ($list === null) {
+        $list = fpp_wled_responder('/json/eff');
+    }
+    if ($list !== null) {
+        return $list;
+    }
     $eff = fpp_curl_json('/api/overlays/effects');
     return is_array($eff) ? $eff : [];
 }
@@ -95,6 +133,12 @@ function fpp_overlay_running()
     $r = fpp_curl_json('/api/overlays/running');
     return is_array($r) ? $r : [];
 }
+
+// The WLED version this shim behaves like, the same as WLED_COMPAT_VERSION in
+// src/WLEDAPIResponder.cpp.  Clients decide by "ver" whether they support the
+// node and which layout it sends; FPP's own version is in "release".  Not 16.0
+// or later: those report light capabilities in each segment, not in leds.seglc.
+define('WLED_COMPAT_VERSION', '0.15.4');
 
 // Build the /json/info payload. Includes the minimum fields the WLED-iOS
 // app reads: mac, name, ver, leds.count, ip, brand, product.
@@ -129,7 +173,7 @@ function build_wled_info()
     $platform = $status['platform'] ?? 'FPP';
 
     return [
-        'ver'      => $version,
+        'ver'      => WLED_COMPAT_VERSION,
         'vid'      => intval(date('ymd') . '0'),
         'cn'       => 'FPP',
         'release'  => $version,
@@ -206,7 +250,8 @@ function build_wled_state()
         $w = max(1, intval($m['width']  ?? 1));
         $h = max(1, intval($m['height'] ?? 1));
         $len = $w * $h;
-        $isOn = !empty($m['effectRunning']) || (intval($m['isActive'] ?? 0) > 0);
+        // By its state alone: turned off, a model keeps its effect.
+        $isOn = intval($m['isActive'] ?? 0) > 0;
         if ($isOn) { $anyOn = true; }
 
         $fxIdx = 0;

@@ -1526,6 +1526,9 @@
             SendVolumeCommand(sinkName, volume);
         }
 
+        // Outputs whose "isn't running yet" notice has been shown: once each, not per fader step
+        var memberVolumeNotLive = {};
+
         function SetMemberVolume(groupIndex, memberIndex, volume) {
             audioGroups.groups[groupIndex].members[memberIndex].volume = parseInt(volume);
             var group = audioGroups.groups[groupIndex];
@@ -1537,17 +1540,13 @@
                 // mixer and can zero it out.
                 var fxNodeName = 'fpp_fx_g' + group.id + '_' + EscapeNodeName(member.cardId);
                 SendVolumeCommand(fxNodeName, volume, function () {
-                    // Filter-chain not running yet (pre-Apply) — fall back to
-                    // the raw PipeWire sink (ALSA mode / legacy behaviour)
-                    var sinkName = null;
-                    for (var i = 0; i < availableCards.length; i++) {
-                        if (availableCards[i].cardId === member.cardId) {
-                            sinkName = availableCards[i].pwNodeName || null;
-                            break;
-                        }
-                    }
-                    if (sinkName) {
-                        SendVolumeCommand(sinkName, volume);
+                    // Filter-chain not running (pre-Apply): the level goes in
+                    // with Save & Apply.  Not set on the card's own sink
+                    // instead: that would stay turned down under the
+                    // filter-chain's level.
+                    if (!memberVolumeNotLive[fxNodeName]) {
+                        memberVolumeNotLive[fxNodeName] = true;
+                        $.jGrowl('This output isn\'t running yet, so its volume changes when you press Save & Apply.', { themeState: 'warning' });
                     }
                 });
             }
@@ -1560,6 +1559,12 @@
                 contentType: 'application/json',
                 data: JSON.stringify({ sink: sinkName, volume: parseInt(volume) }),
                 success: function (r) {
+                    // No such sink: the API answers 200 with an error status
+                    if (r && r.status === 'ERROR') {
+                        console.warn('Volume command failed for ' + sinkName);
+                        if (typeof fallback === 'function') fallback();
+                        return;
+                    }
                     // A level set live that could not be saved
                     if (r && r.saved === false)
                         $.jGrowl(r.message, { themeState: r.status === 'warning' ? 'warning' : 'danger' });
@@ -1663,9 +1668,9 @@
                 contentType: 'application/json',
                 data: JSON.stringify({ groupIndex: groupIndex }),
                 success: function (resp) {
-                    if (resp && resp.status === 'ERROR') {
+                    if (!resp || resp.status !== 'OK') {
                         playBtn.prop('disabled', false).html('<i class="fas fa-play"></i> Play Click Track');
-                        DialogError('Calibration Error', resp.message);
+                        DialogError('Calibration Error', (resp && resp.message) ? resp.message : 'Failed to start click track');
                         return;
                     }
                     syncCalActive[groupIndex] = true;

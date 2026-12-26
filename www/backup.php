@@ -178,6 +178,8 @@ $uploadData_IsProtected = true;
 $settings_restored = array();
 //restore done state
 $restore_done = false;
+//why a restore had nothing to report, set by doRestore()
+$restore_nothing_message = '';
 //Restored Network Setting tracking
 $network_settings_restored = false;
 $network_settings_restored_post_apply = array('wired_network' => "", 'wifi_network' => "");
@@ -303,7 +305,7 @@ if (isset($_POST['btnDownloadConfig'])) {
  */
 function doRestore($restore_Area, $restore_Data, $restore_Filepath, $restore_keepNetworkSettings = true, $restore_keepMasterSlaveSettings = true, $restore_Source = 'page')
 {
-    global $system_config_areas, $keepNetworkSettings, $keepMasterSlaveSettings, $fpp_backup_format_version, $backup_errors, $restore_done, $uploadData_IsProtected;
+    global $system_config_areas, $keepNetworkSettings, $keepMasterSlaveSettings, $fpp_backup_format_version, $backup_errors, $restore_done, $uploadData_IsProtected, $settings_restored, $restore_nothing_message;
 
     $keepNetworkSettings = $restore_keepNetworkSettings;
     $keepMasterSlaveSettings = $restore_keepMasterSlaveSettings;
@@ -438,9 +440,46 @@ function doRestore($restore_Area, $restore_Data, $restore_Filepath, $restore_kee
         exec('sudo touch /fpp_restored');
     }
 
+    //Nothing was tried and nothing went wrong: say why.  Not a $backup_errors
+    //entry, a File Copy restore counts those as failures.
+    $restore_nothing_message = '';
+    if (empty($backup_errors) && !RestoreHasResults($settings_restored)) {
+        $is_all = (strtolower($restore_area_main) == 'all');
+        if ($keepNetworkSettings && ($is_all || $restore_area_main == 'network') && !is_array_empty($file_contents_decoded['network'] ?? array())) {
+            $restore_nothing_message = "Nothing was restored: this player's network settings were kept.";
+        } else if ($is_all) {
+            $restore_nothing_message = "Nothing was restored: the backup has nothing to restore.";
+        } else {
+            $restore_nothing_message = "Nothing was restored: the backup has nothing usable for the selected area.";
+        }
+    }
+
     //$restore_done is set if we got to actually call the function to restore data, if there was some sort of error with the data beforehand it will never get set
     //use this as a simple check so we can return other data (what errors we had)
-    return !empty($restore_result) ? array('success' => true, 'message' => $restore_result) : array('success' => false, 'message' => $backup_errors);
+    return !empty($restore_result) ? array('success' => true, 'message' => $restore_result) : array('success' => false, 'message' => ($restore_nothing_message !== '' ? $restore_nothing_message : $backup_errors));
+}
+
+/**
+ * Whether a restore has any result to show: an area, or a sub-area, that was
+ * tried and has an outcome.
+ *
+ * @param mixed $restored $settings_restored, or one area's entry in it.
+ * @return bool
+ */
+function RestoreHasResults($restored)
+{
+    if (!is_array($restored)) {
+        return false;
+    }
+    if (array_key_exists('ATTEMPT', $restored) && array_key_exists('SUCCESS', $restored)) {
+        return true;
+    }
+    foreach ($restored as $sub_area) {
+        if (RestoreHasResults($sub_area)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -731,6 +770,10 @@ function processRestoreData($restore_area, $restore_area_data, $backup_version)
     //Should probably skip restoring data if the restore data is actually empty (maybe no config existed when the backup was made)
     //this is also avoid false negatives of restore failures for areas where there wasn't any data to restore
     $restore_data_is_empty = (empty($restore_area_data) || is_null($restore_area_data)) ? true : false;
+    //A player with no virtual EEPROM is backed up as an empty one: that is not data to write over this player's
+    if ($restore_area_key == "virtualEEPROM" && is_array_empty($restore_area_data)) {
+        $restore_data_is_empty = true;
+    }
 
     //set some initial values
     $settings_restored[$restore_area_key]['SUCCESS'] = $save_result;
@@ -1860,7 +1903,8 @@ function CollectBackupArea($config_key, $config_data, $configDir = null)
         return null;
     }
 
-    //Areas with sub-areas: one entry each, read even when missing (as they always were)
+    //Areas with sub-areas: one entry each, read even when missing (as they always were),
+    //except a binary file: a missing or empty one would be a blank entry to restore
     $area_data = null;
     foreach ($setting_file_to_backup as $sfi => $sfd) {
         $file_data = array();
@@ -1875,6 +1919,9 @@ function CollectBackupArea($config_key, $config_data, $configDir = null)
                 }
             } else {
                 $file_data = array(ReadBackupFile($sfi, $sfd['location'], $binary));
+                if ($binary && $file_data[0] === '') {
+                    continue;
+                }
             }
         } else if ($sfd['type'] == "function") {
             //The function named under the backup location returns the data
@@ -1915,8 +1962,7 @@ function ConfigAreasForFolder($root)
 
     $areas = $system_config_areas;
     unset($areas['all']);
-    //Not staged (the EEPROM box restores it): read here, the missing file
-    //would restore as an empty EEPROM
+    //Not staged: the EEPROM box restores it
     unset($areas['virtualEEPROM']);
     unset($areas['settings']['file']['email']);
     unset($areas['settings']['file']['timezone']);
@@ -3509,7 +3555,13 @@ if ($skipHTMLCodeOutput === false) {
                                             <?php
                                         }
                                         ?>
-                                        <?php if ($restore_done == true) {
+                                        <?php if ($restore_nothing_message !== '') {
+                                            ?>
+                                            <div id="restoreNothingFlag" class="callout callout-warning">
+                                                <?= htmlspecialchars($restore_nothing_message) ?>
+                                            </div>
+                                            <?php
+                                        } else if ($restore_done == true) {
                                             ?>
                                             <div id="rebootFlag" style="display: block;" class="callout callout-warning">Backup
                                                 Restored, FPPD Restart or Reboot may be required.

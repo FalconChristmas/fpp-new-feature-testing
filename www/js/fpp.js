@@ -370,6 +370,15 @@ function common_PageLoad_DOM_Setup () {
 
 function common_PageLoad_PostDOMLoad_ActionsSetup () {
 	$(document).on('click', '.navbar-toggler', ToggleMenu);
+	$(document).on('shown.bs.dropdown', '#fppMenu', function (e) {
+		FitNavbarMenu();
+		// On a phone the menu that was open closes above this one, after this
+		// event, and Safari leaves the drawer scrolled past the tapped heading.
+		setTimeout(function () {
+			e.target.scrollIntoView({ block: 'nearest' });
+		}, 0);
+	});
+	$(window).on('resize', FitNavbarMenu);
 	$(document).on('keydown', handleKeypress);
 
 	// Handling touch
@@ -526,6 +535,7 @@ function watchMenuContainerHeight () {
 			stickyLayoutRefreshTimer = null;
 			if (menuContainerHeight() !== stickyLayoutMenuHeight) {
 				common_ViewPortChange();
+				FitNavbarMenu();
 			}
 		}, 100);
 	}).observe(el);
@@ -1978,6 +1988,20 @@ function Convert24HFromUIFormat (tm) {
 	return newTime;
 }
 
+// Only the pages with time fields of their own include the time picker, but a
+// plugin's command can have a time argument, and Run FPP Command is on every
+// page.
+function WithTimePicker (callback) {
+	if ($.fn.timepicker) {
+		callback();
+		return;
+	}
+	if (!$('#timePickerCSS').length) {
+		$('head').append("<link id='timePickerCSS' rel='stylesheet' href='css/jquery.timepicker.css'>");
+	}
+	$.ajax({ url: 'js/jquery.timepicker.js', dataType: 'script', cache: true }).done(callback);
+}
+
 function InitializeTimeInputs (format = 'H:i:s') {
 	$('.time').timepicker({
 		timeFormat: format,
@@ -2745,8 +2769,40 @@ function psiDetailsForEntrySimpleBranch (entry, editMode) {
 	return EscapeHtml(result);
 }
 
-function psiDetailsForEntrySimple (entry, editMode) {
+// The description of an entry's type. A playlist not opened in the editor since
+// an older FPP can hold a type FPP no longer has (mqtt, volume): the status page
+// lists it with the fields it holds. The editor converts those two instead
+// (UpgradePlaylist).
+function GetPlaylistEntryType (entry, editMode) {
 	var pet = playlistEntryTypes[entry.type];
+	if (pet || editMode) {
+		return pet;
+	}
+
+	pet = { args: {} };
+	if (entry.type == 'mqtt' || entry.type == 'volume') {
+		pet.deprecated = 1;
+	}
+	Object.keys(entry).forEach(function (key) {
+		if (
+			['type', 'enabled', 'playOnce', 'note', 'displayMode'].includes(key) ||
+			!/^\w+$/.test(key) ||
+			!['string', 'number', 'boolean'].includes(typeof entry[key])
+		) {
+			return;
+		}
+		pet.args[key] = {
+			name: key,
+			description: key,
+			type: 'string',
+			simpleUI: true
+		};
+	});
+	return pet;
+}
+
+function psiDetailsForEntrySimple (entry, editMode) {
+	var pet = GetPlaylistEntryType(entry, editMode);
 	var result = '';
 	var keys = Object.keys(pet.args);
 	for (var i = 0; i < keys.length; i++) {
@@ -2822,7 +2878,7 @@ function psiDetailsForEntrySimple (entry, editMode) {
 }
 
 function psiDetailsForEntry (entry, editMode) {
-	var pet = playlistEntryTypes[entry.type];
+	var pet = GetPlaylistEntryType(entry, editMode);
 	var result = '';
 
 	result += psiDetailsBegin();
@@ -3137,7 +3193,7 @@ function GetPlaylistRowHTML (ID, entry, editMode, entryIssues = []) {
 			rowNum +
 			'.</td>';
 
-	var pet = playlistEntryTypes[entry.type];
+	var pet = GetPlaylistEntryType(entry, editMode);
 	var deprecated = '';
 
 	if (typeof pet.deprecated === 'number' && pet.deprecated == 1) {
@@ -3147,7 +3203,7 @@ function GetPlaylistRowHTML (ID, entry, editMode, entryIssues = []) {
 
 	HTML +=
 		"<td><div class='psi'><div class='psiHeader' >" +
-		PlaylistEntryTypeToString(entry.type) +
+		(PlaylistEntryTypeToString(entry.type) || EscapeHtml(entry.type)) +
 		// fppd plays a sub-playlist whatever its flag says
 		(disabled && entry.type != 'playlist' ? ' (disabled)' : '') +
 		':' +
@@ -3156,7 +3212,7 @@ function GetPlaylistRowHTML (ID, entry, editMode, entryIssues = []) {
 			? WarningIcon(entryIssues, null, 'playlistEntryWarningIcon')[0].outerHTML
 			: '') +
 		"<span style='display: none;' class='entryType'>" +
-		entry.type +
+		EscapeHtml(entry.type) +
 		"</span></div><div class='psiData'>";
 
 	if (entry.type == 'dynamic') {
@@ -4019,7 +4075,8 @@ function GetPlaylistEntry (row) {
 			var v = $(row)
 				.find('.field_' + a.name)
 				.text();
-			if (parseInt(v) == v) {
+			// Only text the number would give back: not '007', '1.0', '0x10' or 'NaN'
+			if (!isNaN(parseInt(v)) && String(parseInt(v)) === v) {
 				e[a.name] = parseInt(v);
 			} else {
 				e[a.name] = v;
@@ -6664,6 +6721,7 @@ function show_details (args) {
 	return retval.join('<br/>');
 }
 
+// callback(moved): whether the file is now in its folder
 function moveFile (file, callback = null) {
 	$.post('api/file/move/' + encodeURIComponent(file))
 		.done(function (data) {
@@ -6671,13 +6729,13 @@ function moveFile (file, callback = null) {
 				DialogError('File Move Error', data.status);
 			}
 			if (callback != null) {
-				callback();
+				callback('OK' == data.status);
 			}
 		})
 		.fail(function (data) {
 			DialogError('File Move Error', 'Unexpected error while to move file');
 			if (callback != null) {
-				callback();
+				callback(false);
 			}
 		});
 }
@@ -11477,57 +11535,56 @@ function RenderCommandListRows (id) {
 // commandEditorTarget/Callback/CancelCallback commandEditor.php's own
 // script already tracks) right before opening the nested picker, then
 // restore it - by literally reopening the same outer editor with that
-// captured state as its data - once the nested pick is saved OR cancelled.
-var commandListPendingOuterReopen = null;
+// captured state as its data - once the nested picker has closed, however it
+// was closed: Save, Cancel, the x, Esc or a click outside it.
+//
+// A stack, innermost last: an If picked into an If's list has a list of its own.
+var commandListOuterEditors = [];
 
 function CaptureOuterEditorAndOpenNested (nestedTarget, nestedData, title, saveButton) {
 	// Inline lists (#3209) have no outer editor, and commandEditor.php's
 	// globals may not even exist yet.
 	var listId = nestedTarget.split('||')[0];
 	if ($('#commandEditorPopup.show').find('#' + listId).length) {
-		commandListPendingOuterReopen = {
+		commandListOuterEditors.push({
 			target: commandEditorTarget,
 			data: CommandToJSON('editorCommand', 'tblCommandEditor', {}),
 			callback: commandEditorCallback,
 			cancelCallback: commandEditorCancelCallback,
 			args: commandEditorArgs,
 			onReady: commandEditorOnReady
-		};
+		});
 	} else {
-		commandListPendingOuterReopen = null;
+		commandListOuterEditors = [];
 	}
-	ShowCommandEditor(nestedTarget, nestedData, 'CommandListRowSavedThenReopen', 'CommandListRowCancelledThenReopen', {
+	ShowCommandEditor(nestedTarget, nestedData, 'CommandListRowSaved', '', {
 		title: title,
 		saveButton: saveButton,
 		cancelButton: 'Cancel',
 		showPresetSelect: true,
 		presetInsertsReference: true
 	});
+
+	// fppDialog is a Bootstrap-modal wrapper, not jQuery UI - "close" maps to
+	// .modal('hide'), an async CSS-transition teardown, and reopening before
+	// it is over leaves the modal's chrome hidden. Bootstrap's "fully hidden"
+	// event is also the one thing every way of closing it has in common.
+	$('#commandEditorPopup')
+		.off('hidden.bs.modal.commandList')
+		.on('hidden.bs.modal.commandList', function (e) {
+			if (e.target === this) {
+				ReopenOuterCommandEditor();
+			}
+		});
 }
 
-function ReopenOuterCommandEditorAfterCommandListPick () {
-	var outer = commandListPendingOuterReopen;
-	commandListPendingOuterReopen = null;
-	if (!outer) {
-		return;
-	}
-	function doReopen () {
-		// Re-render the outer form exactly as it was, including whatever
-		// commandlist state was already accumulated in commandListState -
-		// InitCommandLists reads the (unchanged) hidden field value again,
-		// so rows added/edited before this nested pick are still there.
-		// Restore the outer editor's own args and onReady.
+function ReopenOuterCommandEditor () {
+	var outer = commandListOuterEditors.pop();
+	if (outer) {
+		// Re-render the outer form exactly as it was, with its own args and
+		// onReady. Its command lists come from outer.data.
 		ShowCommandEditor(outer.target, outer.data, outer.callback, outer.cancelCallback, outer.args, outer.onReady);
 	}
-	// fppDialog (fpp.js ~line 705) is a Bootstrap-modal wrapper, not jQuery
-	// UI - "close" maps to .modal('hide'), an async CSS-transition teardown.
-	// The nested picker's own Save/Cancel handler (commandEditor.php) calls
-	// that hide immediately before invoking our callback, so the hide is
-	// still in flight here. Reopening synchronously (or after a guessed
-	// timeout) races that teardown: the new content loads correctly but the
-	// modal chrome itself doesn't reliably become visible. Wait for
-	// Bootstrap's own "fully hidden" event instead of guessing a duration.
-	$('#commandEditorPopup').one('hidden.bs.modal', doReopen);
 }
 
 function AddCommandListRow (id) {
@@ -11543,43 +11600,34 @@ function EditCommandListRow (id, idx) {
 // index this edit was for - no extra global state needed for a widget that
 // may have several independent instances on one page (e.g. If's
 // thenCommands and elseCommands at once).
-function CommandListRowSavedThenReopen (target, data) {
+function CommandListRowSaved (target, data) {
+	commandEditorCallback = ''; // one Save per pick: a double click calls this twice
 	if (data && data.command) {
 		var parts = target.split('||');
 		var id = parts[0];
 		var idx = parseInt(parts[1], 10);
-		if (!commandListState[id]) {
-			commandListState[id] = [];
-		}
+		// The list of an outer editor is taken from, and put back into, the
+		// data captured before this pick, which the reopened form is rebuilt
+		// from. Not commandListState[id]: every editor uses the same ids, so
+		// the nested one, set to a command with a list of its own, has reset
+		// it. ID encodes its own position as "..._arg_N" (see PrintArgInputs),
+		// which is exactly the index CommandToJSON's positional args array uses.
+		var outer = commandListOuterEditors[commandListOuterEditors.length - 1];
+		var argIndex = parseInt(id.replace(/^.*_arg_/, ''), 10) - 1;
+		var list = outer ? JSON.parse(outer.data.args[argIndex] || '[]') : commandListState[id] || [];
 		if (idx === -1) {
-			commandListState[id].push(data);
+			list.push(data);
 		} else {
-			commandListState[id][idx] = data;
+			list[idx] = data;
 		}
-		// commandListPendingOuterReopen.data was captured via CommandToJSON
-		// *before* this nested pick happened, so it still holds the old
-		// pre-edit commandlist JSON in this arg's slot. Patch that slot with
-		// the freshly updated array now, or the reopened outer form (which
-		// rebuilds entirely from this captured data) would show the stale
-		// list instead of what was just added/edited. ID encodes its own
-		// position as "..._arg_N" (see PrintArgInputs), which is exactly the
-		// index CommandToJSON's positional args array uses.
-		if (commandListPendingOuterReopen) {
-			var m = id.match(/_arg_(\d+)$/);
-			if (m) {
-				var argIndex = parseInt(m[1], 10) - 1;
-				commandListPendingOuterReopen.data.args = commandListPendingOuterReopen.data.args || [];
-				commandListPendingOuterReopen.data.args[argIndex] = JSON.stringify(commandListState[id]);
-			}
+		if (outer) {
+			outer.data.args[argIndex] = JSON.stringify(list);
 		} else {
-			RenderCommandListRows(id); // inline list: no outer editor to rebuild
+			// inline list: no outer editor to rebuild
+			commandListState[id] = list;
+			RenderCommandListRows(id);
 		}
 	}
-	ReopenOuterCommandEditorAfterCommandListPick();
-}
-
-function CommandListRowCancelledThenReopen () {
-	ReopenOuterCommandEditorAfterCommandListPick();
 }
 
 function RemoveCommandListRow (id, idx) {
@@ -13499,6 +13547,12 @@ function PopulateExpressionVarHelpers () {
 //    just land as literal text unless wrapped.
 function RenderVarInsertHelper ($helper, targetId, shouldWrap) {
 	$helper.empty();
+	// In "=..." a variable is its bare name; %%name%% is only for text, which
+	// "==...==" is too.
+	function insertAs (name) {
+		var isFormula = /^=(?!=)/.test(document.getElementById(targetId).value);
+		return shouldWrap && !isFormula ? '%%' + name + '%%' : name;
+	}
 	var $input = $(
 		"<input type='text' list='" +
 			VAR_INSERT_DATALIST_ID +
@@ -13506,7 +13560,7 @@ function RenderVarInsertHelper ($helper, targetId, shouldWrap) {
 	).on('change', function () {
 		var name = $(this).val();
 		if (name) {
-			InsertAtCursor(document.getElementById(targetId), shouldWrap ? '%%' + name + '%%' : name);
+			InsertAtCursor(document.getElementById(targetId), insertAs(name));
 		}
 		$(this).val('');
 	});
@@ -13545,7 +13599,7 @@ function RenderVarInsertHelper ($helper, targetId, shouldWrap) {
 		var len = targetEl.value.length;
 		targetEl.focus();
 		targetEl.setSelectionRange(len, len);
-		InsertAtCursor(targetEl, shouldWrap ? '%%' + name + '%%' : name);
+		InsertAtCursor(targetEl, insertAs(name));
 	});
 	$helper.append($("<div class='d-flex align-items-center'></div>").append($input, $arrow));
 }
@@ -14919,10 +14973,12 @@ function PrintArgInputs (tblCommand, configAdjustable, args, startCount = 1) {
 	});
 
 	if (haveTime) {
-		InitializeTimeInputs();
-		for (const [key, value] of timeOptions) {
-			$('#' + key).timepicker(value);
-		}
+		WithTimePicker(function () {
+			InitializeTimeInputs();
+			for (const [key, value] of timeOptions) {
+				$('#' + key).timepicker(value);
+			}
+		});
 	}
 
 	if (haveDate) {
@@ -16256,6 +16312,22 @@ function ScheduleCalendarItemInfo (item) {
 	return info;
 }
 
+// Limit an open top menu to the space between it and the bottom of the window,
+// so a long one scrolls. Only fpp.css's wide layout uses the value; on a phone
+// the whole drawer scrolls. Going straight from one menu to another, the old
+// one is still marked open when this runs, hence every open menu.
+function FitNavbarMenu () {
+	document
+		.querySelectorAll('#fppMenu .dropdown-menu.show')
+		.forEach(function (menu) {
+			var room = window.innerHeight - menu.getBoundingClientRect().top - 8;
+			menu.style.setProperty(
+				'--fpp-menu-max-height',
+				Math.max(room, 200) + 'px'
+			);
+		});
+}
+
 function ToggleMenu () {
 	if (gblNavbarMenuVisible == 1) {
 		$('html').removeClass('nav-open');
@@ -16790,6 +16862,42 @@ function InitHeaderPlayerTooltip () {
 }
 
 /*
+ * Works out how the header colors an interface's icon.  The API's flags
+ * are the kernel's (UP, LOWER_UP, NO-CARRIER...), which say nothing about DHCP
+ * or static addressing: that comes from the saved FPP config, when there is one.
+ *
+ * operstate can be UNKNOWN (e.g. some BeagleBones) with or without a cable;
+ * rxPackets is then the best hint, except on ColorLight ports, which may only send.
+ */
+function GetHeaderInterfaceState (e) {
+	var cfg = e.config || {};
+	var flags = e.flags || [];
+	var ipv4 = (e.addr_info || []).filter(function (n) {
+		return n.family === 'inet';
+	});
+	return {
+		ipv4: ipv4,
+		linkDown: flags.includes('NO-CARRIER') || e.operstate === 'DOWN',
+		// A saved Wi-Fi interface with no SSID isn't in use
+		staticIP:
+			cfg.PROTO === 'static' && cfg.ADDRESS && (!('wifi' in e) || cfg.SSID)
+				? cfg.ADDRESS
+				: '',
+		// ColorLight ports need no address, so lacking one isn't a DHCP failure
+		expectsDHCP: cfg.PROTO === 'dhcp' && !e.colorLight,
+		neverReceived: e.operstate === 'UNKNOWN' && e.rxPackets === 0,
+		hasReceived: e.operstate === 'UNKNOWN' && e.rxPackets > 0,
+		// Self-assigned (169.254.x.x) and nothing better on the interface
+		onlyLinkLocal:
+			!e.colorLight &&
+			ipv4.length > 0 &&
+			ipv4.every(function (n) {
+				return n.local.startsWith('169.254.') && n.local !== cfg.ADDRESS;
+			})
+	};
+}
+
+/*
  * Called each time the system status JSON is updated to refresh icons in the header bar.
  */
 var headerCache = {}; // Used to cache what we've displayed on screen so we only update it if it has changed
@@ -16825,28 +16933,56 @@ function RefreshHeaderBar () {
 			// as HTML), so the interface's fields are escaped as they're added.
 			var ifname = EscapeHtmlAttr(e.ifname);
 
-			if (!e.flags.some(flag => flag === 'NO-CARRIER')) {
+			var state = GetHeaderInterfaceState(e);
+			var addIconRow = function (icon, tip, text) {
+				rc.push(
+					'<span ifname="' +
+						ifname +
+						'" class="ipTooltip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="bottom" data-bs-title="' +
+						EscapeHeaderTooltipAttr(EscapeHtml(tip)) +
+						'" ><i class="fas ' +
+						('wifi' in e ? 'fa-wifi ' : 'fa-network-wired ') +
+						icon +
+						'"></i><small>' +
+						ifname +
+						'<div class="divIPAddress">: ' +
+						EscapeHtml(text) +
+						'</div></small></span>'
+				);
+			};
+
+			if (state.linkDown) {
+				// Nothing connected: hidden, unless it is set up with a static
+				// address or a ColorLight output, so should be connected.
+				if (state.staticIP) {
+					addIconRow(
+						'text-danger',
+						'IP: ' + state.staticIP + ' (static) - not connected',
+						state.staticIP
+					);
+				} else if (e.colorLight) {
+					addIconRow(
+						'text-danger',
+						'ColorLight output - not connected',
+						'No link'
+					);
+				}
+			} else {
 				// Show up interfaces even if they do not have IP configured - eg Colorlight
-				if (e.operstate === 'UP') {
-					if (!(Array.isArray(e.addr_info) && e.addr_info.length > 0)) {
-						var icon = 'text-success';
-						var row =
-							'<span ifname="' +
-							ifname +
-							'" class="ipTooltip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="bottom" data-bs-title="' +
-							EscapeHeaderTooltipAttr('IP: ' + EscapeHtml(e.local)) +
-							'" ><i class="fas fa-network-wired ' +
-							icon +
-							'"></i><small>' +
-							ifname +
-							'<div class="divIPAddress">: ' +
-							EscapeHtml(e.local) +
-							'</div></small></span>';
-						rc.push(row);
-					}
+				if (
+					state.ipv4.length === 0 &&
+					(e.operstate === 'UP' || (state.hasReceived && state.expectsDHCP))
+				) {
+					addIconRow(
+						state.expectsDHCP ? 'text-warning' : 'text-success',
+						state.expectsDHCP
+							? 'No IPv4 address received from DHCP'
+							: 'No IPv4 address',
+						'No IP'
+					);
 				}
 
-				e.addr_info.forEach(function (n) {
+				state.ipv4.forEach(function (n) {
 					if (
 						n.family === 'inet' &&
 						(n.local == '192.168.8.1' ||
@@ -16890,27 +17026,16 @@ function RefreshHeaderBar () {
 							EscapeHtml(n.local) +
 							'</div></small></span>';
 						rc.push(row);
-					} else if (n.family === 'inet') {
-						var icon = 'text-success';
-						if (n.local.startsWith('169.254.') && e.flags.includes('DYNAMIC')) {
-							icon = 'text-warning';
-						} else if (e.flags.includes('STATIC') && e.operstate != 'UP') {
-							icon = 'text-danger';
-						}
+					} else if (!(state.onlyLinkLocal && state.neverReceived)) {
+						// Skips a self-assigned address where there is likely no cable
 						var ipWithCIDR = formatIPWithCIDR(n.local, n.prefixlen);
-						var row =
-							'<span ifname="' +
-							ifname +
-							'" class="ipTooltip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="bottom" data-bs-title="' +
-							EscapeHeaderTooltipAttr('IP: ' + EscapeHtml(ipWithCIDR)) +
-							'" ><i class="fas fa-network-wired ' +
-							icon +
-							'"></i><small>' +
-							ifname +
-							'<div class="divIPAddress">: ' +
-							EscapeHtml(n.local) +
-							'</div></small></span>';
-						rc.push(row);
+						addIconRow(
+							state.onlyLinkLocal ? 'text-warning' : 'text-success',
+							'IP: ' +
+								ipWithCIDR +
+								(state.onlyLinkLocal ? ' (self-assigned)' : ''),
+							n.local
+						);
 					}
 				});
 			}
