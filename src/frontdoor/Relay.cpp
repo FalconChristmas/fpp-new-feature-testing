@@ -303,14 +303,14 @@ bool Relay::deliver(const char* data, size_t len) {
         return !clientGone;
     }
     buffered.append(data, len);
-    if (buffered.size() > STREAM_ABOVE) {
+    if (buffered.size() > STREAM_ABOVE && !neverStream) {
         return startStreaming();
     }
     return true;
 }
 
 void Relay::tick() {
-    if (haveHeaders && !answered && !head && std::chrono::steady_clock::now() - headersAt > STREAM_AFTER) {
+    if (haveHeaders && !answered && !head && !neverStream && std::chrono::steady_clock::now() - headersAt > STREAM_AFTER) {
         startStreaming();
     }
 }

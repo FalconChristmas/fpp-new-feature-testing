@@ -363,6 +363,7 @@ fpp_program(fpp-frontdoor
     frontdoor/Compress.cpp
     frontdoor/Desktop.cpp
     frontdoor/FrontDoor.cpp
+    frontdoor/HostStatus.cpp
     frontdoor/Policy.cpp
     frontdoor/Proxy.cpp
     frontdoor/Relay.cpp

@@ -70,6 +70,8 @@ public:
     // "Header unset" list does not reach a script's own headers, so they go
     // out as it sent them (PHP's own Expires, say).
     void fromScript();
+    // Never streamed: the callback is given an answer that has its whole body.
+    void whole() { neverStream = true; }
 
 private:
     void applyHeaders(const drogon::HttpResponsePtr& resp);
@@ -93,6 +95,7 @@ private:
     std::unique_ptr<Inflater> inflater;
     std::string clientAcceptEncoding;
     bool scriptAnswer = false;
+    bool neverStream = false;
     bool compressing = false; // decided at the headers
     std::unique_ptr<GzipStream> gzip;
     bool compressible() const;

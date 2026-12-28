@@ -22,6 +22,7 @@
 
 #include "Compress.h"
 #include "Desktop.h"
+#include "HostStatus.h"
 #include "Policy.h"
 #include "Proxy.h"
 #include "Relay.h"
@@ -490,6 +491,25 @@ void runPhp(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&
     });
 }
 
+// PHP's whole answer to a GET of its API, with this query, for the front door
+// itself.  Blocks.
+HttpResponsePtr askPhpApi(const HttpRequestPtr& req, const std::string& queryString) {
+    HeaderList params = cgiParams(req, cfg.www + "/api/index.php", "/api/index.php", "", queryString);
+    if (!cfg.phpKey.empty()) {
+        params.emplace_back("FPP_FRONTDOOR_KEY", cfg.phpKey);
+    }
+    HttpResponsePtr answer;
+    {
+        Relay relay([&answer](const HttpResponsePtr& r) { answer = r; }, false, {});
+        relay.whole();
+        relay.fromScript();
+        Timeouts t;
+        t.idleMs = 60000;
+        relayFastCGI(cfg.php, t, params, "", relay);
+    }
+    return answer;
+}
+
 // /git/: the player's own fpp checkout over git's smart HTTP, read-only, by
 // git-http-backend run through scripts/git-http-backend-wrapper (as root:
 // the checkout is root's), as Apache's ScriptAlias /git/ runs it.
@@ -717,6 +737,15 @@ void routeApi(const HttpRequestPtr& req, std::function<void(const HttpResponsePt
     std::string script = cfg.www + "/api/index.php";
     // ^$ -> index.php?uri=/ replaces the query; the rest keeps it (QSA).
     std::string qs = rel.empty() ? "uri=/" : "uri=" + escapeAll("/" + rel) + (query.empty() ? "" : "&" + query);
+    if (rel == "system/status" && req->method() == Get && !req->isHead() && hostStatusAnswers(query)) {
+        auto first = cb;
+        startWorker(first, extras, [req, cb = std::move(cb), script, query, qs, extras]() mutable {
+            if (!answerHostStatus(req, query, cb, extras)) {
+                runPhp(req, std::move(cb), script, "/api/index.php", "", qs, std::move(extras));
+            }
+        });
+        return;
+    }
     runPhp(req, std::move(cb), script, "/api/index.php", "", qs, std::move(extras));
 }
 
@@ -1139,6 +1168,13 @@ int main(int argc, char** argv) {
     registerWebSocketProxy(cfg.fppdHost, cfg.fppdPort, cfg.media);
     setCspFile(!cspFile.empty() ? cspFile : cfg.www.substr(0, cfg.www.rfind('/') + 1) + "etc/apache2.csp");
     setMediaDir(cfg.media);
+    HostStatusConfig hostStatus;
+    hostStatus.www = cfg.www;
+    hostStatus.media = cfg.media;
+    hostStatus.fppd.host = cfg.fppdHost;
+    hostStatus.fppd.port = cfg.fppdPort;
+    hostStatus.php = askPhpApi;
+    setUpHostStatus(std::move(hostStatus));
     a.registerPreSendingAdvice([](const HttpRequestPtr& req, const HttpResponsePtr& resp) { addSecurityHeaders(req, resp); });
     // Uploads go to PHP whole (media files can be large); bodies above 1 MB
     // wait in a temporary file rather than in memory.

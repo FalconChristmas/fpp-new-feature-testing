@@ -10,6 +10,7 @@ OBJECTS_fpp-frontdoor = \
 	frontdoor/Compress.o \
 	frontdoor/Desktop.o \
 	frontdoor/FrontDoor.o \
+	frontdoor/HostStatus.o \
 	frontdoor/Relay.o \
 	frontdoor/Policy.o \
 	frontdoor/Proxy.o \
