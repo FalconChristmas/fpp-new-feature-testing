@@ -101,7 +101,7 @@ function StartFPPD()
 {
     global $settingsFile, $SUDO, $fppDir, $settings;
     $rc = "Already Running";
-    $status = exec("if ps cax | grep -q fppd; then echo \"true\"; else echo \"false\"; fi");
+    $status = exec("if ps cax | grep -q '[f]ppd'; then echo \"true\"; else echo \"false\"; fi");
     if ($status == 'false') {
         if ($settings["Platform"] == "MacOS") {
             exec("launchctl start falconchristmas.fppd");
@@ -179,7 +179,7 @@ function RestartFPPD()
     // quick=true too: older players' MultiSync Restart FPPD sends that, and in
     // PHP "true" == 1 is false.
     if (isset($_GET['quick']) && filter_var($_GET['quick'], FILTER_VALIDATE_BOOLEAN)) {
-        $status = exec("if ps cax | grep -q fppd; then echo \"true\"; else echo \"false\"; fi");
+        $status = exec("if ps cax | grep -q '[f]ppd'; then echo \"true\"; else echo \"false\"; fi");
         if ($status == 'true') {
             SendCommand('restart');
 
@@ -1730,7 +1730,8 @@ function SystemGetStatus()
         curl_close($curl);
 
         if ($request_content === false) {
-            $status = exec("if ps cax | grep -q git_pull; then echo \"updating\"; else echo \"false\"; fi");
+            // [g]: ps on Windows lists whole command lines, this grep's too
+            $status = exec("if ps cax | grep -q '[g]it_pull'; then echo \"updating\"; else echo \"false\"; fi");
 
             $default_return_json['fppd'] = "Not Running";
             $default_return_json['status_name'] = $status == 'updating' ? $status : 'stopped';
