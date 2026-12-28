@@ -761,6 +761,16 @@ int fpp_setsockopt(int fd, int level, int name, const void* val, socklen_t len) 
     return ::setsockopt(FPPNativeSocket(fd), level, name, (const char*)val, len) == 0 ? 0 : failWsa();
 }
 int fpp_getsockopt(int fd, int level, int name, void* val, socklen_t* len) {
+    if (level == SOL_SOCKET && name == SO_ERROR && *len == sizeof(int)) {
+        // Asked of a socket that has just connected without blocking, Windows
+        // takes a timer tick (10 to 16 ms) to say that nothing is wrong.
+        // WSAPoll knows at once: a failed connect is POLLHUP or POLLERR.
+        WSAPOLLFD p = { FPPNativeSocket(fd), POLLWRNORM, 0 };
+        if (WSAPoll(&p, 1, 0) > 0 && p.revents == POLLWRNORM) {
+            *(int*)val = 0;
+            return 0;
+        }
+    }
     if (::getsockopt(FPPNativeSocket(fd), level, name, (char*)val, len) != 0) {
         return failWsa();
     }
