@@ -33,10 +33,18 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <sstream>
 #include <thread>
+
+#if defined(PLATFORM_WINDOWS)
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#endif
 
 namespace frontdoor {
 
@@ -46,9 +54,10 @@ using Clock = std::chrono::steady_clock;
 namespace fs = std::filesystem;
 
 // Up to FRESH, PHP's half is used as it is; up to USABLE it is used and PHP is
-// asked again behind the answer; older, the answer waits for PHP.
-constexpr auto FRESH = std::chrono::seconds(5);
-constexpr auto USABLE = std::chrono::seconds(45);
+// asked again behind the answer; older, the answer waits for PHP.  Nearly
+// everything in it changes only with inputsNow(), so these can be long.
+constexpr auto FRESH = std::chrono::seconds(60);
+constexpr auto USABLE = std::chrono::seconds(180);
 // While an update runs, its progress is worked out from what is running.
 constexpr auto FRESH_UPDATING = std::chrono::seconds(1);
 
@@ -66,11 +75,20 @@ std::condition_variable halfDone;
 std::shared_ptr<const Half> half;
 bool asking = false;
 
-bool parseJson(std::string_view text, Json::Value& out) {
+// The plugins' header icons, which only PHP can ask the plugins for.  As old
+// as PHP itself lets them get (FPP_PLUGIN_INDICATOR_TTL).
+constexpr auto PLUGINS_FRESH = std::chrono::seconds(5);
+std::mutex pluginsLock;
+Json::Value plugins(Json::arrayValue);
+std::string pluginsInputs;
+Clock::time_point pluginsAt;
+bool pluginsAsking = false;
+
+bool parseJson(std::string_view text, Json::Value& out, bool array = false) {
     Json::CharReaderBuilder b;
     std::unique_ptr<Json::CharReader> r(b.newCharReader());
     std::string errors;
-    return r->parse(text.data(), text.data() + text.size(), &out, &errors) && out.isObject();
+    return r->parse(text.data(), text.data() + text.size(), &out, &errors) && (array ? out.isArray() : out.isObject());
 }
 
 /////////////////////////////////////////////////////////////////////////////
@@ -142,7 +160,7 @@ std::string inputsNow() {
         addFile(s, tree / ".git" / line.substr(5));
     }
 #ifndef PLATFORM_WINDOWS
-    for (const char* f : { "/etc/fpp/platform", "/etc/fpp/container", "/etc/fpp/rfs_version", "/tmp/fpp_uuid" }) {
+    for (const char* f : { "/etc/fpp/platform", "/etc/fpp/container", "/etc/fpp/rfs_version", "/etc/os-release", "/tmp/fpp_uuid" }) {
         addFile(s, f);
     }
 #endif
@@ -159,6 +177,9 @@ std::string inputsNow() {
         addFile(s, p);
     }
     addAddresses(s);
+    char host[256] = "";
+    gethostname(host, sizeof(host) - 1);
+    s += host;
     s += updateLockHeld() ? "updating" : "";
     return s;
 }
@@ -169,7 +190,7 @@ std::string inputsNow() {
 std::shared_ptr<const Half> askPhp(const drogon::HttpRequestPtr& req) {
     auto h = std::make_shared<Half>();
     h->inputs = inputsNow();
-    auto r = config.php(req, "uri=/system/status&systemonly=1");
+    auto r = config.php(req, "uri=/system/status&systemonly=1&noplugins=1");
     if (!r || r->getStatusCode() != drogon::k200OK || !parseJson(r->body(), h->json) || !h->json.isMember("advancedView")) {
         return nullptr;
     }
@@ -231,16 +252,70 @@ std::shared_ptr<const Half> currentHalf(const drogon::HttpRequestPtr& req) {
     return half;
 }
 
+// The plugins' icons, for a player with a plugin that could have one.
+Json::Value pluginIndicators(const drogon::HttpRequestPtr& req) {
+    std::string inputs;
+    std::error_code e;
+    for (fs::directory_iterator i(fs::path(config.media) / "plugins", e), end; !e && i != end; i.increment(e)) {
+        std::error_code none;
+        if (fs::exists(i->path() / "api.php", none)) {
+            inputs += i->path().filename().string() + "/";
+        }
+    }
+    std::unique_lock<std::mutex> lock(pluginsLock);
+    if (inputs.empty()) {
+        plugins = Json::Value(Json::arrayValue);
+        pluginsInputs.clear();
+        return plugins;
+    }
+    auto ask = [req, inputs]() {
+        auto r = config.php(req, "uri=/plugin/headerIndicators");
+        Json::Value v;
+        std::lock_guard<std::mutex> l(pluginsLock);
+        if (r && r->getStatusCode() == drogon::k200OK && parseJson(r->body(), v, true)) {
+            plugins = v;
+            pluginsInputs = inputs;
+        }
+        pluginsAt = Clock::now();
+        pluginsAsking = false;
+    };
+    if (pluginsInputs != inputs && !pluginsAsking) {
+        pluginsAsking = true;
+        lock.unlock();
+        ask();
+        lock.lock();
+    } else if (!pluginsAsking && Clock::now() - pluginsAt > PLUGINS_FRESH) {
+        pluginsAsking = true;
+        std::thread(ask).detach();
+    }
+    return plugins;
+}
+
 /////////////////////////////////////////////////////////////////////////////
-// What changes all the time.  Linux only; elsewhere it is PHP's, some seconds
-// old.
+// What changes all the time, as PHP words it (www/common.php)
 
-#ifdef __linux__
-std::mutex cpuLock;
-std::array<unsigned long long, 2> cpuBefore{}, cpuNow{}; // idle, total
-int cpuSamples = 0;
-
-void sampleCpu() {
+// The computer's CPU time since it started: idle, and all of it.
+bool cpuTimes(unsigned long long& idle, unsigned long long& total) {
+#if defined(PLATFORM_WINDOWS)
+    FILETIME i, k, u;
+    if (!GetSystemTimes(&i, &k, &u)) {
+        return false;
+    }
+    auto value = [](const FILETIME& t) { return ((unsigned long long)t.dwHighDateTime << 32) | t.dwLowDateTime; };
+    idle = value(i);
+    total = value(k) + value(u); // the kernel's includes the idle time
+    return true;
+#elif defined(__APPLE__)
+    host_cpu_load_info_data_t load;
+    mach_msg_type_number_t n = HOST_CPU_LOAD_INFO_COUNT;
+    static const host_t host = mach_host_self();
+    if (host_statistics(host, HOST_CPU_LOAD_INFO, (host_info_t)&load, &n) != KERN_SUCCESS) {
+        return false;
+    }
+    idle = load.cpu_ticks[CPU_STATE_IDLE];
+    total = idle + load.cpu_ticks[CPU_STATE_USER] + load.cpu_ticks[CPU_STATE_SYSTEM] + load.cpu_ticks[CPU_STATE_NICE];
+    return true;
+#else
     std::ifstream in("/proc/stat");
     std::string name;
     unsigned long long v[7] = {};
@@ -248,23 +323,38 @@ void sampleCpu() {
     for (auto& x : v) {
         in >> x;
     }
-    if (!in || name != "cpu") {
-        return;
-    }
-    std::lock_guard<std::mutex> l(cpuLock);
-    cpuBefore = cpuNow;
-    cpuNow = { v[3], v[0] + v[1] + v[2] + v[3] + v[4] + v[5] + v[6] };
-    cpuSamples++;
+    idle = v[3];
+    total = v[0] + v[1] + v[2] + v[3] + v[4] + v[5] + v[6];
+    return in && name == "cpu";
+#endif
 }
 
-void addUtilization(Json::Value& u) {
-    {
+std::mutex cpuLock;
+std::array<unsigned long long, 2> cpuBefore{}, cpuNow{}; // idle, total
+int cpuSamples = 0;
+
+void sampleCpu() {
+    unsigned long long idle = 0, total = 0;
+    if (cpuTimes(idle, total)) {
         std::lock_guard<std::mutex> l(cpuLock);
-        const auto total = cpuNow[1] - cpuBefore[1];
-        if (cpuSamples > 1 && total > 0) {
-            u["CPU"] = 100.0 - 100.0 * (cpuNow[0] - cpuBefore[0]) / total;
-        }
+        cpuBefore = cpuNow;
+        cpuNow = { idle, total };
+        cpuSamples++;
     }
+}
+
+// Percent, or below 0 when it can't be told.
+double memoryUsed() {
+#if defined(PLATFORM_WINDOWS)
+    MEMORYSTATUSEX m = {};
+    m.dwLength = sizeof(m);
+    return GlobalMemoryStatusEx(&m) && m.ullTotalPhys ? 100.0 * (m.ullTotalPhys - m.ullAvailPhys) / m.ullTotalPhys : -1;
+#elif defined(__APPLE__)
+    // memory_pressure's "System-wide memory free percentage"
+    int level = 0;
+    size_t size = sizeof(level);
+    return sysctlbyname("kern.memorystatus_level", &level, &size, nullptr, 0) == 0 ? 100 - level : -1;
+#else
     std::ifstream mem("/proc/meminfo");
     std::string line;
     double total = 0, rest = 0;
@@ -279,15 +369,153 @@ void addUtilization(Json::Value& u) {
             rest += kb;
         }
     }
-    if (total > 0) {
-        u["Memory"] = (total - rest) / total * 100;
+    return total > 0 ? (total - rest) / total * 100 : -1;
+#endif
+}
+
+std::string uptime() {
+    char text[64] = "";
+#if defined(PLATFORM_WINDOWS)
+    const unsigned long long s = GetTickCount64() / 1000;
+    snprintf(text, sizeof(text), "%llu days, %02llu:%02llu", s / 86400, s % 86400 / 3600, s % 3600 / 60);
+#elif defined(__APPLE__)
+    // What uptime(1) prints between "up" and the first comma
+    timeval boot{};
+    size_t size = sizeof(boot);
+    if (sysctlbyname("kern.boottime", &boot, &size, nullptr, 0) != 0 || !boot.tv_sec) {
+        return "";
     }
+    long s = (long)(time(nullptr) - boot.tv_sec);
+    s += s > 60 ? 30 : 0;
+    const long days = s / 86400, hours = s % 86400 / 3600, minutes = s % 3600 / 60;
+    if (days) {
+        snprintf(text, sizeof(text), "%ld day%s", days, days > 1 ? "s" : "");
+    } else if (hours && minutes) {
+        snprintf(text, sizeof(text), "%ld:%02ld", hours, minutes);
+    } else if (hours) {
+        snprintf(text, sizeof(text), "%ld hr%s", hours, hours > 1 ? "s" : "");
+    } else if (minutes) {
+        snprintf(text, sizeof(text), "%ld min%s", minutes, minutes > 1 ? "s" : "");
+    } else {
+        snprintf(text, sizeof(text), "%ld sec%s", s % 60, s % 60 > 1 ? "s" : "");
+    }
+#else
     std::ifstream up("/proc/uptime");
     double seconds = 0;
     if (up >> seconds) {
         const long minutes = (long)seconds / 60;
         const long days = minutes / 1440;
-        u["Uptime"] = (days ? std::to_string(days) + " days " : "") + std::to_string(minutes / 60 % 24) + ":" + std::to_string(minutes % 60);
+        snprintf(text, sizeof(text), "%ld:%ld", minutes / 60 % 24, minutes % 60);
+        return (days ? std::to_string(days) + " days " : "") + text;
+    }
+#endif
+    return text;
+}
+
+void addUtilization(Json::Value& u) {
+    {
+        std::lock_guard<std::mutex> l(cpuLock);
+        const auto total = cpuNow[1] - cpuBefore[1];
+        if (cpuSamples > 1 && total > 0) {
+            u["CPU"] = 100.0 - 100.0 * (cpuNow[0] - cpuBefore[0]) / total;
+        }
+    }
+    const double memory = memoryUsed();
+    if (memory >= 0) {
+        u["Memory"] = memory;
+    }
+    const std::string up = uptime();
+    if (!up.empty()) {
+        u["Uptime"] = up;
+    }
+    for (auto& [name, path] : { std::pair<const char*, std::string>{ "Media", config.media + "/upload" }, { "Root", "/" } }) {
+        std::error_code e;
+        const auto space = fs::space(path, e);
+        if (!e) {
+            u["Disk"][name]["Free"] = (Json::UInt64)space.available;
+            u["Disk"][name]["Total"] = (Json::UInt64)space.capacity;
+        }
+    }
+}
+
+#ifdef __linux__
+// The signal of each wireless interface PHP's half names, by asking iw again.
+// (/proc/net/wireless would do without a program, but each read of it puts a
+// warning in the kernel's log.)
+constexpr auto WIFI_FRESH = std::chrono::seconds(5);
+std::mutex wifiLock;
+std::map<std::string, Json::Value> wifiNow;
+Clock::time_point wifiAt;
+
+Json::Value wifiSignal(const std::string& interface) {
+    static const char* const places[] = { "/usr/sbin/iw", "/usr/bin/iw", "/sbin/iw", "/bin/iw" };
+    std::string out;
+    for (const char* iw : places) {
+        if (access(iw, X_OK) != 0) {
+            continue;
+        }
+        if (FILE* f = popen((std::string(iw) + " dev '" + interface + "' link 2>/dev/null").c_str(), "re")) {
+            char buf[4096];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+                out.append(buf, n);
+            }
+            pclose(f);
+        }
+        break;
+    }
+    Json::Value w;
+    w["interface"] = interface;
+    w["link"] = 0;
+    w["level"] = 0;
+    w["unit"] = "dBm";
+    w["noise"] = 0;
+    w["desc"] = "weak";
+    if (out.empty() || out.find("Not connected") != std::string::npos) {
+        return w;
+    }
+    int level = 0;
+    const size_t at = out.find("signal:");
+    if (at != std::string::npos && sscanf(out.c_str() + at + 7, "%d", &level) == 1) {
+        const int percent = std::clamp(2 * (level + 100), 0, 100);
+        w["level"] = level;
+        w["pct"] = percent;
+        w["link"] = percent;
+    }
+    w["desc"] = level > -50 ? "excellent" : level > -60 ? "good" : level > -70 ? "fair" : "weak";
+    return w;
+}
+
+void updateNetwork(Json::Value& status) {
+    std::map<std::string, Json::Value> now;
+    if (status["wifi"].isArray() && !status["wifi"].empty()) {
+        std::lock_guard<std::mutex> l(wifiLock);
+        const bool old = Clock::now() - wifiAt > WIFI_FRESH;
+        for (auto& w : status["wifi"]) {
+            const std::string name = w["interface"].asString();
+            if (name.empty() || name.find('\'') != std::string::npos) {
+                continue;
+            }
+            if (old || !wifiNow.count(name)) {
+                wifiNow[name] = wifiSignal(name);
+                wifiAt = Clock::now();
+            }
+            w = wifiNow[name];
+        }
+        now = wifiNow;
+    }
+    for (auto& i : status["interfaces"]) {
+        const std::string name = i["ifname"].asString();
+        if (i.isMember("wifi") && now.count(name)) {
+            i["wifi"] = now[name];
+        }
+        if (i.isMember("rxPackets")) {
+            std::ifstream in("/sys/class/net/" + name + "/statistics/rx_packets");
+            Json::UInt64 n;
+            if (in >> n) {
+                i["rxPackets"] = n;
+            }
+        }
     }
 }
 #endif
@@ -314,10 +542,8 @@ bool hasKey(const std::string& query, const std::string& key) {
 
 void setUpHostStatus(HostStatusConfig c) {
     config = std::move(c);
-#ifdef __linux__
     sampleCpu();
     drogon::app().getLoop()->runEvery(5.0, sampleCpu);
-#endif
 }
 
 bool hostStatusAnswers(const std::string& query) {
@@ -366,22 +592,27 @@ bool answerHostStatus(const drogon::HttpRequestPtr& req, const std::string& quer
     status["fppdRestartBlocked"] = Json::Value(Json::objectValue);
     status["fppdRestartBlocked"]["blocked"] = false;
     Json::Value& view = status["advancedView"];
-#ifdef __linux__
-    addUtilization(view["Utilization"]);
-#endif
     const bool simple = hasKey(query, "simple");
+    if (!simple) {
+        addUtilization(view["Utilization"]);
+    }
     if (hasKey(query, "nonetwork")) {
         status.removeMember("wifi");
         status.removeMember("interfaces");
         view.removeMember("IPs");
     }
+#ifdef __linux__
+    else {
+        updateNetwork(status);
+    }
+#endif
     if (simple) {
         for (const char* name : { "Utilization", "Kernel", "LocalGitVersion", "RemoteGitVersion", "UpgradeSource", "IPs" }) {
             view.removeMember(name);
         }
     }
-    if (hasKey(query, "noplugins")) {
-        status.removeMember("pluginHeaderIndicators");
+    if (!hasKey(query, "noplugins")) {
+        status["pluginHeaderIndicators"] = pluginIndicators(req);
     }
     Json::StreamWriterBuilder b;
     b["indentation"] = "";

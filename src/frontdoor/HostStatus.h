@@ -14,11 +14,12 @@
 // GET /api/system/status: fppd's own status with what the UI shows about the
 // computer (interfaces, utilization, restart flags, a running update...).
 //
-// The second half is still worked out by PHP, and starting PHP is most of what
-// an answer costs on a small board.  So its answer is kept, and PHP is asked
-// again only when a file it reads or a network address has changed, or, behind
-// an answer already given, when it is some seconds old.  What changes all the
-// time (CPU, memory, uptime) is read here.
+// Much of the second half is still worked out by PHP, and starting PHP is most
+// of what an answer costs on a small board.  So its answer is kept, and PHP is
+// asked again only when a file it reads or a network address has changed, or,
+// behind an answer already given, when it is a minute old.  What changes with
+// nothing to tell of it (CPU, memory, uptime, disk space, the WiFi signal) is
+// read here, and the plugins' icons are asked for on their own.
 
 #include "Relay.h"
 #include "Upstream.h"
