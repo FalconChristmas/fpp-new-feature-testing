@@ -272,11 +272,13 @@ function GetFilesHelper($dirName, $prefix = '')
                 $current["sizeHuman"] = 'Directory';
                 $current["isDirectory"] = true;
 
-                $entries = array($current);
-
-                $files = array_merge($files, $entries);
+                $files[] = $current;
             }
         }
+
+        $isMedia = strpos(strtolower($dirName), "music") !== false || strpos(strtolower($dirName), "video") !== false;
+        // Once for all files, see read_media_cache()
+        $durations = $isMedia ? read_media_cache("media_durations.cache") : array();
 
         foreach (ListTree($dirName, 'f', $maxDepth) as list($fileName, $Size, $mTime)) {
             if (!preg_match("//u", $fileName)) {
@@ -295,14 +297,14 @@ function GetFilesHelper($dirName, $prefix = '')
             }
             $current["sizeHuman"] = humanFileSize($Size);
 
-            if (strpos(strtolower($dirName), "music") !== false || strpos(strtolower($dirName), "video") !== false) {
+            if ($isMedia) {
 
                 // Cache only -- never probe here.  A cold cache after a bulk
                 // upload used to run ffprobe serially for every file before
                 // returning anything, so the Audio tab sat blank for minutes.
                 // A null playtime tells the file manager to fetch it lazily
                 // via /api/media/:name/duration, which populates the cache.
-                $cache_duration = media_duration_cache($fileName, null, $Size);
+                $cache_duration = media_cache_value($durations, $fileName, $Size, 'duration');
                 if ($cache_duration === null && strpos($fileName, '/') !== false) {
                     // Files in subdirectories can't be reached through
                     // /media/:MediaName/duration (the route doesn't take
@@ -322,9 +324,8 @@ function GetFilesHelper($dirName, $prefix = '')
 
             }
 
-            $entries = array($current);
-
-            $files = array_merge($files, $entries);
+            // array_merge() would copy the whole list for every file
+            $files[] = $current;
 
         }
 
@@ -421,12 +422,15 @@ function GetSequenceFPS()
     $dir = GetDirSetting("sequences");
     $result = array();
 
+    // Once for all files, see read_media_cache()
+    $known = read_media_cache("sequence_fps.cache");
+
     foreach (ListTree($dir, 'f') as list($name, $size)) {
         if (!str_ends_with(strtolower($name), '.fseq')) {
             continue;
         }
 
-        $fps = sequence_fps_cache($name, null, $size);
+        $fps = media_cache_value($known, $name, $size, 'fps');
         if ($fps === null) {
             $full = $dir . "/" . $name;
             $out = array();

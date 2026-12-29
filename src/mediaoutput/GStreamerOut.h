@@ -213,6 +213,8 @@ private:
     // handler cuts it off at the tee (CutFailedBranch, on the failing sink's
     // streaming thread) and Process() takes it out of the pipeline
     // (RemoveFailedBranches, op lock held).  Holds a ref on every object.
+    // A sink that fails to start at all is taken out by CutFailedBranch() itself,
+    // on the thread starting the pipeline.
     struct FailedBranch {
         GstElement* tee = nullptr;
         GstPad* teePad = nullptr;
@@ -297,7 +299,7 @@ private:
     std::string m_alsaHwParamsPath;
     int m_alsaRate = 0;
     bool m_loggedSinkLatency = false;
-    bool m_sinkSeenRunning = false;   // AudioSinkLatencyNs() has seen the card play this track
+    bool m_sinkSeenRunning = false;   // AudioSinkLatencyNs() has seen the card play this track, or the stream give up on it
     // The latency Process() last backed the position up by, when it was
     // measured from the output stream, and when (GetMonotonicTimeMS(); 0:
     // never).  AdjustFeedSpeed() reads the position the same way.

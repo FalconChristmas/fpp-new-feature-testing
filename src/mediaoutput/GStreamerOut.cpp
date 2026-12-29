@@ -5332,7 +5332,15 @@ int64_t GStreamerOutput::AudioSinkLatencyNs(bool* notRunning) {
         // 250 ms later.  What it queued last time is still the best guess at
         // what it will queue now.
         if (notRunning && !m_sinkSeenRunning) {
-            *notRunning = true;
+            if (m_pwFeed && m_pwStream && m_pwStream->Failed()) {
+                // The output stream has given up on the card, so none of this
+                // track will ever be heard.  Held at the start for the rest of
+                // it, the position slowed the sequence down and stopped the
+                // remotes' media sync: run on without the sound.
+                m_sinkSeenRunning = true;
+            } else {
+                *notRunning = true;
+            }
         }
         return m_sinkLatencyNs;
     }
@@ -5808,17 +5816,28 @@ int GStreamerOutput::Process(void) {
             // down and the playlist can move on to the next item.
             if (m_wallStartMs == 0 && m_playStartMs > 0 &&
                 (GetMonotonicTimeMS() - m_playStartMs) > PREROLL_TIMEOUT_MS) {
-                LogWarn(VB_MEDIAOUT, "GStreamer pipeline failed to preroll within %dms "
-                        "(stuck in PAUSED — HW decoder may have wedged, see issue #2695). "
-                        "Forcing stop so the playlist advances.\n", PREROLL_TIMEOUT_MS);
-                bool hwDecoder = PipelineHasHwVideoDecoder(m_pipeline);
-                RecordWedgeEventAndMaybeRestart("pipeline failed to preroll", hwDecoder);
-                // Stopping cancels the start thread's wait for PLAYING, which
-                // was the only place this reached the UI: tell the user here.
-                // A wedged hardware decoder has its own restart and reboot
-                // rungs above.
-                if (!hwDecoder) {
-                    WarningHolder::AddWarningTimeout(60, 30, kMediaDidNotStartWarning);
+                if (!GST_OBJECT_FLAG_IS_SET(m_pipeline, GST_ELEMENT_FLAG_SINK)) {
+                    // Nothing left to play to: no sound, and no display opened.
+                    // That is not the decoder's doing, nor PipeWire's.
+                    LogWarn(VB_MEDIAOUT, "GStreamer: no display or sound output could be opened for %s, stopping it\n",
+                            m_mediaFilename.c_str());
+                    if (!m_reportedFailure.exchange(true, std::memory_order_acq_rel)) {
+                        WarningHolder::AddWarningTimeout(MEDIA_FAILURE_WARNING_SECONDS, 30,
+                                                        "No display or sound output could be opened for " + m_mediaFilename);
+                    }
+                } else {
+                    LogWarn(VB_MEDIAOUT, "GStreamer pipeline failed to preroll within %dms "
+                            "(stuck in PAUSED — HW decoder may have wedged, see issue #2695). "
+                            "Forcing stop so the playlist advances.\n", PREROLL_TIMEOUT_MS);
+                    bool hwDecoder = PipelineHasHwVideoDecoder(m_pipeline);
+                    RecordWedgeEventAndMaybeRestart("pipeline failed to preroll", hwDecoder);
+                    // Stopping cancels the start thread's wait for PLAYING, which
+                    // was the only place this reached the UI: tell the user here.
+                    // A wedged hardware decoder has its own restart and reboot
+                    // rungs above.
+                    if (!hwDecoder) {
+                        WarningHolder::AddWarningTimeout(60, 30, kMediaDidNotStartWarning);
+                    }
                 }
                 m_playing = false;
                 if (m_mediaOutputStatus && OwnsSlotStatus()) {
@@ -7020,6 +7039,38 @@ bool GStreamerOutput::CutFailedBranch(GstElement* sink) {
                 GST_OBJECT_NAME(sink));
         release(b);
         return false;
+    }
+
+    bool neverStarted = std::all_of(b.elements.begin(), b.elements.end(), [this](GstElement* e) {
+        return GST_STATE(e) == GST_STATE_NULL && GST_OBJECT_PARENT(e) == GST_OBJECT(m_pipeline);
+    });
+    if (neverStarted) {
+        // Its display never opened.  This is inside the pipeline's own start,
+        // which fails if a failed element is still in it
+        // (gst_bin_change_state_func()), and sinks start first, so none of the
+        // branch is running yet: take it all out now.
+        GstPad* head = gst_pad_get_peer(b.teePad);
+        if (head) {
+            gst_pad_unlink(b.teePad, head);
+            gst_object_unref(head);
+        }
+        gst_element_release_request_pad(b.tee, b.teePad);
+        for (GstElement* e : b.elements) {
+            gst_bin_remove(GST_BIN(m_pipeline), e);
+        }
+        // With no display left to hold the video to the clock, the slot
+        // channel's sink has to, so its queue must not leak (see Start()).
+        gint branches = 0;
+        g_object_get(b.tee, "num-src-pads", &branches, NULL);
+        GstElement* chQueue = branches == 1 ? gst_bin_get_by_name(GST_BIN(m_pipeline), "vchq") : nullptr;
+        if (chQueue) {
+            g_object_set(chQueue, "leaky", 0, NULL);
+            gst_object_unref(chQueue);
+        }
+        LogWarn(VB_MEDIAOUT, "GStreamer: %s did not start; removed its branch so %s plays without it\n",
+                GST_OBJECT_NAME(sink), m_mediaFilename.c_str());
+        release(b);
+        return true;
     }
 
     std::lock_guard<std::mutex> lock(m_failedBranchLock);

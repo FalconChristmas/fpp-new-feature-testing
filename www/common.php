@@ -936,6 +936,11 @@ function WriteSettingToFile($settingName, $new_setting_value, $plugin = "")
         $filename = $settings['configDirectory'] . "/plugin." . $plugin;
     }
 
+    // A boolean (from a plugin's PHP) is stored like a checkbox; as text, false
+    // would be empty.
+    if (is_bool($new_setting_value)) {
+        $new_setting_value = $new_setting_value ? "1" : "0";
+    }
     // A trailing line break (e.g. from command output) is dropped by the reader
     // anyway; anything else invalid is refused (see IsValidSettingValue()).
     if (is_string($new_setting_value)) {
@@ -956,7 +961,9 @@ function WriteSettingToFile($settingName, $new_setting_value, $plugin = "")
     }
     flock($fd, LOCK_EX);
     $tmpSettings = custom_parse_ini_file($filename);
-    if (!isset($tmpSettings[$settingName]) || $tmpSettings[$settingName] != $new_setting_value) {
+    // Compared as text: to != two strings that are the same number ("0123456"
+    // and "123456", "1e3" and "1000") are equal, and the new one was not saved.
+    if (!isset($tmpSettings[$settingName]) || $tmpSettings[$settingName] !== (string) $new_setting_value) {
         $tmpSettings[$settingName] = $new_setting_value;
         $RevisedSettingsStr = "";
         foreach ($tmpSettings as $key => $value) {
@@ -2980,6 +2987,50 @@ function get_sequence_file_info($mediaName)
 }
 
 /**
+ * The entries of one of the two caches below, by file name.  Empty when the
+ * file is missing, older than 30 days or damaged.
+ *
+ * A listing reads the cache once and looks each of its files up with
+ * media_cache_value().  Through the *_cache() functions it would read and
+ * decode the whole cache again for every file.  The lock is there because one
+ * read now stands for every file: without it, a read while an entry is being
+ * stored finds the file cut short, and every file would count as unknown.
+ *
+ * @param string $cache_name file name in the config directory
+ * @return array
+ */
+function read_media_cache($cache_name)
+{
+    global $settings;
+    $file_path = $settings['configDirectory'] . "/" . $cache_name;
+
+    if (!file_exists($file_path) || (time() - filemtime($file_path) > 86400 * 30)) {
+        return array();
+    }
+    $fp = @fopen($file_path, 'r');
+    if ($fp === false) {
+        return array();
+    }
+    flock($fp, LOCK_SH);
+    $cache = json_decode((string) stream_get_contents($fp), true);
+    fclose($fp);
+    return is_array($cache) ? $cache : array();
+}
+
+/**
+ * The $field a cache from read_media_cache() holds for a file, or null when it
+ * has none for a file of this size.
+ */
+function media_cache_value($cache, $name, $filesize, $field)
+{
+    //if file sizes are the same - then it's the same file
+    if (array_key_exists($name, $cache) && $cache[$name]['filesize'] == $filesize) {
+        return $cache[$name][$field];
+    }
+    return null;
+}
+
+/**
  * Retrieving the duration of media files takes roughly 100+ms on a Pi2, over large playlists the delays can add up
  * to speed things up we'll try cache the durations so we don't unnecessarily keep hitting the media files
  *
@@ -3004,17 +3055,7 @@ function media_duration_cache($media, $duration_seconds = null, $filesize = null
     };
 
     if ($duration_seconds === null) {
-        // Lookup only. No lock: a torn read fails to decode and reads as a
-        // miss, which the caller handles by probing.
-        if (!file_exists($file_path) || (time() - filemtime($file_path) > $time)) {
-            return null;
-        }
-        $cache = $decode(file_get_contents($file_path));
-        //if file sizes are the same - then it's the same file
-        if (array_key_exists($media, $cache) && $cache[$media]['filesize'] == $filesize) {
-            return $cache[$media]['duration'];
-        }
-        return null;
+        return media_cache_value(read_media_cache("media_durations.cache"), $media, $filesize, 'duration');
     }
 
     // Store. Read-modify-write under an exclusive lock. Concurrent callers
@@ -3058,6 +3099,10 @@ function media_duration_cache($media, $duration_seconds = null, $filesize = null
  */
 function sequence_fps_cache($sequence, $fps = null, $filesize = null)
 {
+    if ($fps === null) {
+        return media_cache_value(read_media_cache("sequence_fps.cache"), $sequence, $filesize, 'fps');
+    }
+
     global $settings;
     $config_dir = $settings['configDirectory'];
     $file_path = $config_dir . "/sequence_fps.cache";
@@ -3067,11 +3112,9 @@ function sequence_fps_cache($sequence, $fps = null, $filesize = null)
 
     if (!file_exists($file_path) || (time() - filemtime($file_path) > $time)) {
         // cache doesn't exist or expired so lets create it and insert our entry
-        if ($fps !== null) {
-            $fps_cache[$sequence] = array('filesize' => $filesize, 'fps' => $fps);
-            $return_fps = $fps;
-            file_put_contents($file_path, json_encode($fps_cache, JSON_PRETTY_PRINT), LOCK_EX);
-        }
+        $fps_cache[$sequence] = array('filesize' => $filesize, 'fps' => $fps);
+        $return_fps = $fps;
+        file_put_contents($file_path, json_encode($fps_cache, JSON_PRETTY_PRINT), LOCK_EX);
     } else {
         //else cache exists and is valid, replace/append our entry to it
         $fps_cache = file_get_contents($file_path);
@@ -3090,7 +3133,7 @@ function sequence_fps_cache($sequence, $fps = null, $filesize = null)
         //if the file size matches then it's the same file
         if (array_key_exists($sequence, $fps_cache) && $fps_cache[$sequence]['filesize'] == $filesize) {
             $return_fps = $fps_cache[$sequence]['fps'];
-        } else if ($fps !== null) {
+        } else {
             $fps_cache[$sequence] = array('filesize' => $filesize, 'fps' => $fps);
             $return_fps = $fps;
             file_put_contents($file_path, json_encode($fps_cache, JSON_PRETTY_PRINT), LOCK_EX);
@@ -5453,6 +5496,10 @@ function read_directory_files($directory, $return_data = true, $sort_by_date = f
 
     if ($handle = @opendir($directory)) {
         while (false !== ($file = readdir($handle))) {
+            // WriteFileAtomic()'s temp file: a save under way, or cut off by a power loss
+            if (preg_match('/\.tmp\.\d+\.[0-9a-f]{8}$/D', $file)) {
+                continue;
+            }
             // do something with the file
             // note that '.' and '..' is returned even
             // if file isn't this directory or its parent, add it to the results
@@ -5600,7 +5647,7 @@ function ExtractBackupBlobs($node, $blob_dir, &$written, $depth = 0)
         return $node;
     }
 
-    $encoded = json_encode($node);
+    $encoded = json_encode($node, JSON_INVALID_UTF8_SUBSTITUTE);
     if ($encoded === false || strlen($encoded) < FPP_BACKUP_BLOB_MIN_BYTES) {
         return $node;
     }
@@ -5736,16 +5783,16 @@ function InlineBackupBlobs($json, $blob_dir, &$error = '')
 /**
  * Deletes blobs that no backup refers to any more.
  *
- * $referenced has to be the complete set for the directory, so this is only
- * safe to call from somewhere that has just listed every backup in it - see
- * pruneOrRemoveAgedBackupFiles().  Given an incomplete set it would delete data
- * that is still in use, so it declines to do anything when handed nothing.
+ * $referenced has to be the complete set for the directory: given an incomplete
+ * one it would delete data that is still in use.  Left out, it is read from the
+ * backups in the directory, and nothing is removed if any of them can't be read
+ * or is still being written.
  *
  * @param string $backup_dir
- * @param array $referenced Hashes still in use, as keys.
+ * @param array|null $referenced Hashes still in use, as keys.
  * @return int Number of blobs removed.
  */
-function CollectUnreferencedBackupBlobs($backup_dir, $referenced)
+function CollectUnreferencedBackupBlobs($backup_dir, $referenced = null)
 {
     $blob_dir = GetBackupBlobDir($backup_dir);
     if (!is_dir($blob_dir)) {
@@ -5755,6 +5802,17 @@ function CollectUnreferencedBackupBlobs($backup_dir, $referenced)
     $blobs = @scandir($blob_dir);
     if ($blobs === false) {
         return 0;
+    }
+
+    //Only now, with the blobs listed: a backup being made has its file there
+    //before its blobs, so any blob in the list has its backup seen here.
+    if ($referenced === null) {
+        $complete = true;
+        $referenced = GetBackupBlobReferenceMap($backup_dir, $complete);
+        if (!$complete) {
+            error_log("SETTINGS BACKUP: NOT removing unused config blobs, not every backup in $backup_dir could be read");
+            return 0;
+        }
     }
 
     $removed = 0;
@@ -5785,15 +5843,18 @@ function CollectUnreferencedBackupBlobs($backup_dir, $referenced)
  * re-read.
  *
  * @param string $backup_dir Directory holding the backup files.
+ * @param bool $complete Set to false if a backup couldn't be read, or is still
+ *                       being written, so that references may be missing.
  * @return array Blob hash => array of backup filenames that reference it.
  */
-function GetBackupBlobReferenceMap($backup_dir)
+function GetBackupBlobReferenceMap($backup_dir, &$complete = true)
 {
     $map = array();
     $cache = LoadBackupMetadataCache();
     $names = @scandir($backup_dir);
 
     if ($names === false) {
+        $complete = false;
         return $map;
     }
 
@@ -5816,7 +5877,12 @@ function GetBackupBlobReferenceMap($backup_dir)
             isset($cache[$path]['mtime']) && $cache[$path]['mtime'] === $mtime) {
             $refs = $cache[$path]['blob_refs'];
         } else {
-            $refs = array_values(BackupBlobRefsInJson(@file_get_contents($path)));
+            $json = @file_get_contents($path);
+            //Empty or cut short: being written, unless it has been so for a while
+            if ($json === false || (!str_ends_with(rtrim($json), '}') && $mtime > time() - 600)) {
+                $complete = false;
+            }
+            $refs = array_values(BackupBlobRefsInJson($json));
         }
 
         foreach ($refs as $hash) {
@@ -5986,7 +6052,7 @@ function SaveBackupMetadataCache($cache)
         return false;
     }
 
-    return WriteFileAtomic($path, json_encode($cache));
+    return WriteFileAtomic($path, json_encode($cache, JSON_INVALID_UTF8_SUBSTITUTE));
 }
 
 /**
@@ -6035,7 +6101,7 @@ function GenerateBackupViaAPI($backup_comment = "Created via API", $trigger_sour
     $data = $backup_comment;
 
     if (!is_null($trigger_source)) {
-        $data = json_encode(array('backup_comment' => $backup_comment, 'trigger_source' => $trigger_source));
+        $data = json_encode(array('backup_comment' => $backup_comment, 'trigger_source' => $trigger_source), JSON_INVALID_UTF8_SUBSTITUTE);
     }
 
     //https://stackoverflow.com/questions/5647461/how-do-i-send-a-post-request-with-php

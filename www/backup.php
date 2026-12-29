@@ -908,7 +908,7 @@ function processRestoreData($restore_area, $restore_area_data, $backup_version)
         // lines out of it as root let a crafted one run anything.  A script
         // that needs its install steps is reinstalled from the Script
         // Repository, which fetches it from FPP's own scripts repository.
-        processRestoreDataArray($restore_area_key, $restore_area_sub_key, $restore_areas, $restore_area_data, $backup_version);
+        processRestoreDataArray($restore_area_key, $restore_area_sub_key, $restore_areas, $restore_area_data, $backup_version, $restore_area_system_settings);
 
         //Set FPPD Restart flag
         WriteSettingToFile('restartFlag', 1);
@@ -931,6 +931,7 @@ function processRestoreData($restore_area, $restore_area_data, $backup_version)
                 // Initialized: skipped (unsafe) filenames must not leave this
                 // undefined for the SUCCESS assignment below.
                 $save_result = false;
+                $write_failed = false;
                 foreach ($plugin_data as $p_data_filename => $p_data_data) {
                     // Same traversal guard as the dir restores below: the
                     // filename comes from inside the uploaded backup.
@@ -943,12 +944,13 @@ function processRestoreData($restore_area, $restore_area_data, $backup_version)
                     //Write the data out each time
                     if (file_put_contents($plugin_settings_path, $data) === false) {
                         $save_result = false;
+                        $write_failed = true;
                     } else {
                         $save_result = true;
                     }
                 }
 
-                $settings_restored[$restore_area_key][$plugin_name]['SUCCESS'] = $save_result;
+                $settings_restored[$restore_area_key][$plugin_name]['SUCCESS'] = $save_result && !$write_failed;
             }
         }
     }
@@ -1420,6 +1422,25 @@ function processRestoreData($restore_area, $restore_area_data, $backup_version)
 }
 
 /**
+ * Whether the file a restore would write is still the one that was backed up,
+ * and not UTF-8. The backup has U+FFFD for each of its letters that JSON can't
+ * hold, so writing that over it would only damage it.
+ *
+ * @param string $path The file on this player.
+ * @param array $lines Its lines, as the backup has them.
+ * @return bool
+ */
+function IsUnchangedNonUTF8File($path, $lines)
+{
+    $current = is_file($path) ? @file_get_contents($path) : false;
+    if ($current === false || preg_match('//u', $current) === 1) {
+        return false;
+    }
+    //Through JSON as the backup went, so that the letters are replaced the same way
+    return json_decode(json_encode(explode("\n", $current), JSON_INVALID_UTF8_SUBSTITUTE), true) === $lines;
+}
+
+/**
  * Process restore data that exists an array of multiple files (e.g channelOutputs is made yp of multiple files)
  *
  * @param $restore_area_key String The parent restore area e.g channelOutputs
@@ -1429,7 +1450,7 @@ function processRestoreData($restore_area, $restore_area_data, $backup_version)
  * @param $backup_version Float Backup version used to determine any backward compatibility tweaks
  * @return void
  */
-function processRestoreDataArray($restore_area_key, $restore_area_sub_key, $restore_areas, $restore_area_data, $backup_version)
+function processRestoreDataArray($restore_area_key, $restore_area_sub_key, $restore_areas, $restore_area_data, $backup_version, $restore_area_system_settings = array())
 {
     global $SUDO, $settings, $mediaDirectory, $scheduleFile, $system_config_areas, $keepMasterSlaveSettings, $keepNetworkSettings, $uploadData_IsProtected, $settings_restored,
     $network_settings_restored, $network_settings_restored_post_apply, $network_settings_restored_applied_ips,
@@ -1455,6 +1476,7 @@ function processRestoreDataArray($restore_area_key, $restore_area_sub_key, $rest
             //eg. if we are on events, then look for events in the restore data, when found restore data to the events location (eg look at the location)
             foreach ($restore_area_data as $restore_area_data_index => $restore_area_data_payload) {
                 $save_result = false;
+                $write_failed = false; //any one file of the area, not just the last
 
                 //$restore_area_data_data is an array representing the file contents
                 //$restore_area_data_index represents the filename (used to key the array)
@@ -1526,7 +1548,7 @@ function processRestoreDataArray($restore_area_key, $restore_area_sub_key, $rest
                                     array_key_exists('ledPanelsLayout', $final_file_restore_data['channelOutputs'][0])
                                 ) {
                                     WriteSettingToFile('LEDPanelsLayout', $final_file_restore_data['channelOutputs'][0]['ledPanelsLayout']);
-                                } elseif (!empty($restore_area_system_settings)) {
+                                } elseif (!empty($restore_area_system_settings[0]['LEDPanelsLayout'])) {
                                     // If it's a full backup we can get the panel settings from the system settings
                                     $panel_layout = $restore_area_system_settings[0]['LEDPanelsLayout'];
 
@@ -1541,15 +1563,15 @@ function processRestoreDataArray($restore_area_key, $restore_area_sub_key, $rest
                                     $panel_layout_data = $final_file_restore_data['channelOutputs'][0]['panels'];
 
                                     foreach ($panel_layout_data as $idx => $panel) {
-                                        if ($panel['col'] > $maxCol) {
+                                        if ($maxCol === null || $panel['col'] > $maxCol) {
                                             $maxCol = $panel['col'];
                                         }
-                                        if ($panel['row'] > $maxRow) {
+                                        if ($maxRow === null || $panel['row'] > $maxRow) {
                                             $maxRow = $panel['row'];
                                         }
                                     }
 
-                                    if ($maxCol != null && $maxRow != null) {
+                                    if ($maxCol !== null && $maxRow !== null) {
                                         //Adjust max values due to the array being 0 base
                                         $maxCol = $maxCol + 1;
                                         $maxRow = $maxRow + 1;
@@ -1578,8 +1600,11 @@ function processRestoreDataArray($restore_area_key, $restore_area_sub_key, $rest
                                         $final_file_restore_data = prettyPrintJSON(json_encode($final_file_restore_data));
                                     }
                                     //Save out the file
-                                    if (file_put_contents($restore_location, $final_file_restore_data) === false) {
+                                    if ($restore_type == "dir" && IsUnchangedNonUTF8File($restore_location, $file_data)) {
+                                        $save_result = true;
+                                    } else if (file_put_contents($restore_location, $final_file_restore_data) === false) {
                                         $save_result = false;
+                                        $write_failed = true;
                                     } else {
                                         $save_result = true;
                                     }
@@ -1605,7 +1630,7 @@ function processRestoreDataArray($restore_area_key, $restore_area_sub_key, $rest
                         //Not an array, we need an array here, so data is not valid
                         $settings_restored[$restore_area_key][$restore_area_data_index]['VALID_DATA'] = false;
                     }
-                    $settings_restored[$restore_area_key][$restore_area_data_index]['SUCCESS'] = $save_result;
+                    $settings_restored[$restore_area_key][$restore_area_data_index]['SUCCESS'] = $save_result && !$write_failed;
 
                     //Cheat and remove the success key if no attempt was even made (no attempt key) and there was no valid data
                     //meaning that we didn't even try, this check is done after the key and value is set because $restore_area_data_index might not exist at all if the ATTEMPT or VALID_DATA key was set
@@ -1739,12 +1764,12 @@ function BackupConfigFolderConfigs($configDir = null)
             //Read in the config file
             $file_data = file_get_contents($configDir . '/' . $filename);
             //Attempt json_decode on the string, if there is a error then can the data and the filename (json file should have json data)
-            $json_result = json_decode($file_data);
+            $json_result = json_decode($file_data, false, 512, JSON_INVALID_UTF8_SUBSTITUTE);
             //
             if (json_last_error() === JSON_ERROR_NONE) {
                 // JSON is valid
                 // Keep the data - decode it so it's kept as an array for encoding
-                $json_config_files[$filename] = json_decode($file_data, true);
+                $json_config_files[$filename] = json_decode($file_data, true, 512, JSON_INVALID_UTF8_SUBSTITUTE);
             } else {
                 //Invalid data, don't keep it and remove the filename from the backup
                 unset($json_config_files[$filename]);
@@ -1869,7 +1894,8 @@ function ReadBackupFile($key, $path, $binary)
         return ParseIniConfigForBackup($path);
     } else if (in_array($key, $known_json_config_files)) {
         //channelOutputsJSON is a formatted (prettyPrint) JSON file, decode it into an assoc. array
-        return json_decode(@file_get_contents($path), true);
+        //fppd takes a file with a letter that is not UTF-8, so the backup does too
+        return json_decode(@file_get_contents($path), true, 512, JSON_INVALID_UTF8_SUBSTITUTE);
     } else if ($binary) {
         return base64_encode(@file_get_contents($path));
     }
@@ -2215,10 +2241,13 @@ function doBackupDownload($settings_data, $area)
             );
         }
 
-        $json = json_encode($settings_data);
+        //A letter that is not UTF-8 (a script saved in an old Windows encoding, say)
+        //is stored as U+FFFD: JSON can't hold it, and without the flag that one
+        //letter makes json_encode() return false for the whole backup.
+        $json = json_encode($settings_data, JSON_INVALID_UTF8_SUBSTITUTE);
 
         //Write data into backup file
-        if (file_put_contents($backup_local_fpath, $json) !== false) {
+        if ($json !== false && file_put_contents($backup_local_fpath, $json) !== false) {
             //Record what we just wrote in the metadata cache so that listing the
             //backups - which pruneOrRemoveAgedBackupFiles() is about to do - does
             //not have to read this whole file back to recover its fields.
@@ -2252,7 +2281,15 @@ function doBackupDownload($settings_data, $area)
 
             return array('success' => true, 'backup_file_path' => $backup_local_fpath);
         } else {
-            $backup_error_string = "SETTINGS BACKUP: Something went wrong while writing the backup file to '" . $backup_local_fpath . "', JSON backup file unable to be downloaded.";
+            //Don't leave the empty or cut short file to be listed as a backup
+            if ($reserved !== false) {
+                @unlink($backup_local_fpath);
+            }
+            if ($json === false) {
+                $backup_error_string = "SETTINGS BACKUP: The settings could not be encoded (" . json_last_error_msg() . "), no backup was made.";
+            } else {
+                $backup_error_string = "SETTINGS BACKUP: Something went wrong while writing the backup file to '" . $backup_local_fpath . "', JSON backup file unable to be downloaded.";
+            }
             $backup_errors[] = $backup_error_string;
             error_log($backup_error_string);
 
@@ -2493,6 +2530,11 @@ function pruneOrRemoveAgedBackupFiles()
     //gets all the files in the configs/backup directory via the API now since it will look in multiple areas
     $config_dir_files = file_get_contents(LocalWebURL('/api/backups/configuration/list'));
     $config_dir_files = json_decode($config_dir_files, true);
+    if (!is_array($config_dir_files)) {
+        //Without the list there is no telling what is old, or which blobs are still in use
+        error_log('SETTINGS BACKUP: NOT removing old JSON Settings backup files, the list of backups could not be read');
+        return;
+    }
     $config_dir_files_tmp = $config_dir_files;
     $backups_to_delete = array();
     $num_backups_deleted = 0;
@@ -2600,31 +2642,10 @@ function pruneOrRemoveAgedBackupFiles()
 
     //Now the old backups are gone, drop any blob they were the last user of.
     //
-    //$config_dir_files is the complete listing this function fetched above, so
-    //subtracting the ones just deleted leaves the full set of backups that
-    //remain - and every hash any of them still needs.  Working from anything
-    //less than a complete set would delete data that is still referenced, which
-    //is why this is done here and not from somewhere with a partial view.
-    $deleted_backups = array();
-    foreach ($backups_to_delete as $deleted_backup) {
-        $deleted_backups[$deleted_backup['backup_filename']] = true;
-    }
-
-    $referenced_blobs = array();
-    foreach ($config_dir_files as $remaining_backup) {
-        if (isset($deleted_backups[$remaining_backup['backup_filename']])) {
-            continue;
-        }
-        if (!empty($remaining_backup['backup_alternative_location'])) {
-            //Lives on the removable device, along with its own copy of the blobs
-            continue;
-        }
-        foreach (isset($remaining_backup['backup_blob_refs']) ? $remaining_backup['backup_blob_refs'] : array() as $hash) {
-            $referenced_blobs[$hash] = $hash;
-        }
-    }
-
-    $blobs_removed = CollectUnreferencedBackupBlobs(GetDirSetting('JsonBackups'), $referenced_blobs);
+    //The references come from the backups still in the player's own directory, not
+    //from the listing above: there, a backup that is on the drive too is only
+    //listed as the drive's, though the copy here needs its blobs as well.
+    $blobs_removed = CollectUnreferencedBackupBlobs(GetDirSetting('JsonBackups'));
     if ($blobs_removed > 0) {
         error_log("SETTINGS BACKUP: Removed ($blobs_removed) stored config blobs that no remaining backup referenced" . PHP_EOL);
     }

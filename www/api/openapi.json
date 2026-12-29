@@ -6839,6 +6839,9 @@
           },
           "400": {
             "description": "The request did not contain a playlist, or a section is not a list"
+          },
+          "500": {
+            "description": "The playlist could not be written; an existing one is left as it is"
           }
         }
       }
@@ -7158,7 +7161,7 @@
             }
           },
           "500": {
-            "description": "The playlist file is not valid JSON; it is left as it is"
+            "description": "The playlist file is not valid JSON, or could not be written; it is left as it is"
           }
         }
       }
@@ -7248,6 +7251,9 @@
           },
           "400": {
             "description": "The request did not contain a playlist, or a section is not a list"
+          },
+          "500": {
+            "description": "The playlist could not be written; an existing one is left as it is"
           }
         }
       }

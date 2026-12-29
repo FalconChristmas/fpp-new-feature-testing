@@ -429,6 +429,11 @@ bool AudioOutputStream::WaitReady(int timeoutMs) {
     return readyHere();
 }
 
+bool AudioOutputStream::Failed() {
+    std::unique_lock<std::mutex> lock(m_lock);
+    return m_state == State::Failed;
+}
+
 int64_t AudioOutputStream::FeedLeadNs() {
     int64_t quantum = kGraphQuantum * (int64_t)1000000000 / GStreamerOutput::PipeWireGraphRate();
     return std::max(kFeedLeadQuanta * quantum, kGraphAheadQuanta * quantum + kFeedHandoverMs * (int64_t)1000000);

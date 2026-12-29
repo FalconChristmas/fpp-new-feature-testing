@@ -278,6 +278,46 @@
             });
         }
 
+        // Installing, updating or removing a plugin compiles code and swaps it
+        // inside the running fppd, so its dialogs say when that would happen
+        // during a show. Empty when nothing is playing. fppd's status stays idle
+        // for media played outside a playlist, so media_playing is checked too
+        // (not status_name: test mode replaces it).
+        // help/plugins.php describes this: keep the two in step.
+        function PluginPlayingWarningHtml() {
+            var s = lastStatusJSON;
+            if (!s || s.fppd !== 'running' || (String(s.status) === STATUS_IDLE && !s.media_playing))
+                return '';
+            return "<div class='fpp-inline-warn mt-2'><i class='fas fa-triangle-exclamation'></i><span>" +
+                "FPP is playing. Changing plugins now could disturb the show.</span></div>";
+        }
+
+        // For the actions that otherwise start with no dialog.
+        function ConfirmPluginChangeWhilePlaying(verb, plugin, cb) {
+            var warning = PluginPlayingWarningHtml();
+            if (warning === '') {
+                cb();
+                return;
+            }
+            var id = 'pluginPlayingDialog';
+            var i = FindPluginInfo(plugin);
+            var name = (i >= 0 && pluginInfos[i].name) ? pluginInfos[i].name : plugin;
+            var accepted = false;
+            var buttons = {};
+            buttons[verb + ' anyway'] = { class: 'btn-warning', click: function () { accepted = true; CloseModalDialog(id); } };
+            buttons['Cancel'] = { id: 'pluginPlayingCancel', click: function () { CloseModalDialog(id); } };
+            DoModalDialog({
+                id: id,
+                title: verb + ' plugin?',
+                body: verb + ' the ' + EscapeHtml(name) + ' plugin now?' + warning,
+                backdrop: true,
+                keyboard: true,
+                focus: 'pluginPlayingCancel',
+                buttons: buttons
+            });
+            $('#' + id).one('hidden.bs.modal', function () { if (accepted) cb(); });
+        }
+
         // The first screen of a Reinstall All / Update All that has more than
         // one disclosure to ask about: what is about to happen and the plugins
         // in the order they will be asked. Each plugin's own screen then
@@ -711,16 +751,17 @@
         // Mark the rows from the shared update state. Plugins with no verdict
         // keep whatever the page last learned.
         function ApplyPluginUpdateStateToRows(state) {
-            if (!state || !state.answered || state.checkFailed || installedPlugins.length === 0) return;
-            var withUpdates = state.plugins || [];
-            var unchecked = state.unchecked || [];
-            installedPlugins.forEach(function (plugin) {
-                if (withUpdates.indexOf(plugin) >= 0)
-                    RowEl(plugin).addClass('fppHasUpdate').find('.updatesAvailable').removeClass('d-none');
-                else if (unchecked.indexOf(plugin) < 0)
-                    RowEl(plugin).removeClass('fppHasUpdate').find('.updatesAvailable').addClass('d-none');
-            });
+            if (installedPlugins.length === 0) return;
+            installedPlugins.forEach(function (plugin) { ApplyPluginUpdateStateToRow(plugin, state); });
             FilterPlugins();
+        }
+
+        function ApplyPluginUpdateStateToRow(plugin, state) {
+            if (!state || !state.answered || state.checkFailed) return;
+            if ((state.plugins || []).indexOf(plugin) >= 0)
+                RowEl(plugin).addClass('fppHasUpdate').find('.updatesAvailable').removeClass('d-none');
+            else if ((state.unchecked || []).indexOf(plugin) < 0)
+                RowEl(plugin).removeClass('fppHasUpdate').find('.updatesAvailable').addClass('d-none');
         }
 
         // Check for Updates and Update All are one server-side check apart:
@@ -855,6 +896,7 @@
                     needsReview.length + " of them changed " + (needsReview.length === 1 ? "its" : "their") +
                     " privacy disclosure, or " + (needsReview.length === 1 ? "has" : "have") + " not been reviewed yet; you will be asked about " + (needsReview.length === 1 ? "it" : "each one") +
                     " before the updates run: <b>" + EscapeHtml(needsReview.join(', ')) + "</b></span></div>";
+            body += PluginPlayingWarningHtml();
             var buttons = {};
             buttons["Update All"] = function () {
                 CloseModalDialog("updateAllPluginsDialog");
@@ -1070,13 +1112,17 @@
             });
         }
 
+        function UpgradePlugin(plugin) {
+            ConfirmPluginChangeWhilePlaying('Update', plugin, function () { CheckThenUpgradePlugin(plugin); });
+        }
+
         // Ask the server whether the incoming declaration differs from the one
         // accepted at install (sends, collects, sensors, remoteAccess,
         // systemChanges or closedCode); if so, the install dialog comes back with
         // the NEW block and the upgrade POSTs it as accepted. The server refuses an upgrade that
         // skips this, so a failed status query falls through to a plain attempt
         // rather than silently proceeding.
-        function UpgradePlugin(plugin) {
+        function CheckThenUpgradePlugin(plugin) {
             $.ajax({
                 url: 'api/plugin/' + plugin + '/privacy',
                 dataType: 'json',
@@ -1504,7 +1550,7 @@
             var i = FindPluginInfo(plugin);
             var data = (i >= 0) ? pluginInfos[i] : null;
             var d = InstallDisclosureHtml(plugin, data, 'ci');
-            var body = PluginByLineHtml(data || { name: plugin }) + d.html;
+            var body = PluginByLineHtml(data || { name: plugin }) + d.html + PluginPlayingWarningHtml();
             var buttons = {};
             buttons[d.btn.text] = {
                 class: d.btn.cls,
@@ -1541,7 +1587,7 @@
                 id: "uninstallPluginDialog",
                 class: "modal-lg",
                 title: "Warning: Uninstalling Plugin",
-                body: "Please confirm you wish to uninstall the " + EscapeHtml(pluginName) + " plugin",
+                body: "Please confirm you wish to uninstall the " + EscapeHtml(pluginName) + " plugin" + PluginPlayingWarningHtml(),
                 backdrop: true,
                 keyboard: true,
                 buttons: {
@@ -1584,7 +1630,7 @@
                 id: "uninstallAllPluginsDialog",
                 class: "modal-lg",
                 title: "Warning: Uninstalling All Plugins",
-                body: "Please confirm you wish to uninstall all " + installedPlugins.length + " installed plugin(s). This cannot be undone.",
+                body: "Please confirm you wish to uninstall all " + installedPlugins.length + " installed plugin(s). This cannot be undone." + PluginPlayingWarningHtml(),
                 backdrop: true,
                 keyboard: true,
                 buttons: {
@@ -2019,7 +2065,7 @@
                 id: "reinstallAllPluginsDialog",
                 class: "modal-lg",
                 title: "Warning: Reinstalling All Plugins",
-                body: "This will uninstall and then reinstall all " + installedPlugins.length + " installed plugin(s), one at a time. This may take a while.",
+                body: "This will uninstall and then reinstall all " + installedPlugins.length + " installed plugin(s), one at a time. This may take a while." + PluginPlayingWarningHtml(),
                 backdrop: true,
                 keyboard: true,
                 buttons: {
@@ -2043,7 +2089,7 @@
                 id: "reinstallPluginDialog",
                 class: "modal-lg",
                 title: "Reinstall Plugin",
-                body: "This will uninstall and then reinstall the " + EscapeHtml(pluginName) + " plugin.",
+                body: "This will uninstall and then reinstall the " + EscapeHtml(pluginName) + " plugin." + PluginPlayingWarningHtml(),
                 backdrop: true,
                 keyboard: true,
                 buttons: {
@@ -2893,7 +2939,8 @@
             // from here this is the whole of what the install dialog would
             // show -- the block, and a section per dependency plugin the
             // install brings in -- so its Install button installs without a
-            // second screen (after the one-time plugin notice).
+            // second screen (after the one-time plugin notice and, while FPP
+            // plays, the warning).
             var canInstall = !installed && (compatibleVersion >= 0 || untestedVersion >= 0);
             var disclosure = canInstall ? InstallDisclosureHtml(repo, data, 'dt', true) : null;
             body += '<div class="mt-2">' + (disclosure ? disclosure.html : '<div class="border-top pt-2">' + PrivacyBlockHtml(PluginPrivacyResult(data), 'dt') + '</div>') + '</div>';
@@ -2917,7 +2964,11 @@
                     class: disclosure.btn.cls,
                     click: function () {
                         $('#pluginDetailDialog').one('hidden.bs.modal', function () {
-                            WithPluginNoticeAcknowledged(function () { InstallPlugin(repo, data.versions[idx].branch, data.versions[idx].sha, disclosure.depAccepted); });
+                            WithPluginNoticeAcknowledged(function () {
+                                ConfirmPluginChangeWhilePlaying('Install', repo, function () {
+                                    InstallPlugin(repo, data.versions[idx].branch, data.versions[idx].sha, disclosure.depAccepted);
+                                });
+                            });
                         });
                         CloseModalDialog('pluginDetailDialog');
                     }
@@ -3123,6 +3174,9 @@
 
             if (installed) {
                 InsertCardSorted('installedGrid', data.name, html, sortRank);
+                // Each card loads on its own request, and can come after the
+                // update status has been applied to the others.
+                ApplyPluginUpdateStateToRow(data.repoName, FPP_PLUGIN_UPDATE_STATE);
             } else {
                 // Basic hides plugins whose declared requirements exceed this device.
                 // Advanced/Developer still see them, with an advisory badge and
